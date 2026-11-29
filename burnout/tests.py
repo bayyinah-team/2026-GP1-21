@@ -15,7 +15,7 @@ from .views import (
     TeamBurnoutView,
 )
 
-KEYS = {'status', 'score', 'level', 'top_factors', 'missing_inputs', 'predicted_at'}
+KEYS = {'status', 'score', 'level', 'top_factors', 'missing_inputs', 'predicted_at', 'survey_id'}
 ASSESSMENT = {'bat': {'score': 3.1, 'zone': 'red', 'date': '2026-11-25'}, 'combined': {'key': 'strong_signal'}}
 MODEL_ANSWERS = {
     'stress_score': 8, 'work_life_balance_score': 6, 'meetings_per_day': 5,
@@ -26,7 +26,7 @@ MODEL_ANSWERS = {
 
 
 class ServiceTests(SimpleTestCase):
-    def saved(self, score='6.40', level='High'):
+    def saved(self, score='6.40', level='High', missing=''):
         factors = [
             SimpleNamespace(factor_name='stress_score', contribution=Decimal('0.94')),
             SimpleNamespace(factor_name='work_hours_per_week', contribution=Decimal('-1.12')),
@@ -37,11 +37,11 @@ class ServiceTests(SimpleTestCase):
         return SimpleNamespace(
             pk=3, risk_score=Decimal(score), risk_level=level,
             prediction_date=date(2026, 11, 25), factors=factor_manager,
+            survey_id=5, missing_inputs=missing,
         )
 
     def test_predict_reads_the_latest_saved_prediction(self):
-        with patch.object(services, '_latest_prediction', return_value=self.saved()), \
-                patch.object(services.inputs, 'system_inputs', return_value=({}, [])):
+        with patch.object(services, '_latest_prediction', return_value=self.saved()):
             result = services.predict(SimpleNamespace(pk=1))
         self.assertEqual(set(result), KEYS)
         self.assertEqual(result['status'], 'ok')
@@ -51,19 +51,18 @@ class ServiceTests(SimpleTestCase):
         self.assertTrue(0 <= result['score'] <= 10)
         self.assertIn(result['level'], services.LEVELS)
         for f in result['top_factors']:
-            self.assertEqual(set(f), {'name', 'direction', 'contribution'})
+            self.assertEqual(set(f), {'name', 'direction', 'contribution', 'estimated'})
             self.assertIn(f['direction'], ('increases', 'decreases'))
 
     def test_factors_are_readable_and_sorted_by_size(self):
-        with patch.object(services, '_latest_prediction', return_value=self.saved()), \
-                patch.object(services.inputs, 'system_inputs', return_value=({}, [])):
+        with patch.object(services, '_latest_prediction', return_value=self.saved()):
             factors = services.predict(SimpleNamespace(pk=1))['top_factors']
         self.assertEqual(
             factors,
             [
-                {'name': 'Weekly work hours', 'direction': 'decreases', 'contribution': 1.12},
-                {'name': 'Stress', 'direction': 'increases', 'contribution': 0.94},
-                {'name': 'Exercise days per week', 'direction': 'increases', 'contribution': 0.3},
+                {'name': 'Weekly work hours', 'direction': 'decreases', 'contribution': 1.12, 'estimated': False},
+                {'name': 'Stress', 'direction': 'increases', 'contribution': 0.94, 'estimated': False},
+                {'name': 'Exercise days per week', 'direction': 'increases', 'contribution': 0.3, 'estimated': False},
             ],
         )
 
@@ -73,11 +72,20 @@ class ServiceTests(SimpleTestCase):
         self.assertEqual(result['status'], 'insufficient_data')
         self.assertEqual(result['missing_inputs'], ['latest survey'])
 
-    def test_missing_system_inputs_are_reported(self):
-        with patch.object(services, '_latest_prediction', return_value=self.saved()), \
-                patch.object(services.inputs, 'system_inputs', return_value=({}, ['work_hours_per_week'])):
+    def test_missing_inputs_are_the_ones_saved_with_the_prediction(self):
+        # the list is stored when the model runs, so it does not change if the
+        # employee completes the data later
+        saved = self.saved(missing='work_hours_per_week,sleep_hours_per_night')
+        with patch.object(services, '_latest_prediction', return_value=saved):
             result = services.predict(SimpleNamespace(pk=1))
-        self.assertEqual(result['missing_inputs'], ['work_hours_per_week'])
+        self.assertEqual(result['missing_inputs'], ['work_hours_per_week', 'sleep_hours_per_night'])
+
+    def test_a_factor_with_an_estimated_input_is_marked(self):
+        saved = self.saved(missing='work_hours_per_week')
+        with patch.object(services, '_latest_prediction', return_value=saved):
+            factors = services.predict(SimpleNamespace(pk=1))['top_factors']
+        self.assertEqual({f['name']: f['estimated'] for f in factors},
+                         {'Weekly work hours': True, 'Stress': False, 'Exercise days per week': False})
 
     def test_run_prediction_needs_stress(self):
         with patch.object(services.inputs, 'build', return_value=({'gender': 'Male'}, ['stress_score'])), \
@@ -96,17 +104,19 @@ class ServiceTests(SimpleTestCase):
             ],
         }
         created = SimpleNamespace(pk=11)
-        with patch.object(services.inputs, 'build', return_value=({'stress_score': 8}, [])), \
+        survey = SimpleNamespace(pk=5)
+        with patch.object(services.inputs, 'build', return_value=({'stress_score': 8}, ['sleep_hours_per_night'])), \
                 patch('burnout.predictor.get_predictor', return_value=predictor), \
                 patch.object(services, 'transaction', MagicMock()), \
                 patch.object(services, 'BurnoutPrediction') as prediction_table, \
                 patch.object(services, 'PredictionFactor') as factor_table:
             prediction_table.objects.create.return_value = created
-            result = services.run_prediction(SimpleNamespace(pk=7), survey=SimpleNamespace(), today=date(2026, 11, 25))
+            result = services.run_prediction(SimpleNamespace(pk=7), survey=survey, today=date(2026, 11, 25))
         self.assertIs(result, created)
         prediction_table.objects.create.assert_called_once_with(
             employee_id=7, prediction_date=date(2026, 11, 25),
             risk_score=Decimal('6.73'), risk_level='High',
+            survey=survey, missing_inputs='sleep_hours_per_night',
         )
         rows = factor_table.call_args_list
         self.assertEqual([c.kwargs['factor_name'] for c in rows], ['work_hours_per_week', 'stress_score'])
@@ -400,7 +410,7 @@ class TeamBurnoutViewTests(SimpleTestCase):
         team = [self.member(10, 'Sara'), self.member(11, 'Omar')]
         with patch('goals.permissions.is_manager', return_value=True), \
                 patch('burnout.views.services.team_of', return_value=team) as team_of, \
-                patch('burnout.views.services.predict', return_value={'status': 'ok', 'score': 6.4, 'level': 'High', 'top_factors': [], 'missing_inputs': [], 'predicted_at': '2026-11-25'}), \
+                patch('burnout.views.services.predict', return_value={'status': 'ok', 'score': 6.4, 'level': 'High', 'top_factors': [], 'missing_inputs': [], 'predicted_at': '2026-11-25', 'survey_id': 5}), \
                 patch('burnout.views.services.assessment', return_value=ASSESSMENT):
             response = self.call(user)
         team_of.assert_called_once_with(user)
@@ -427,9 +437,9 @@ NOT_OK = {'status': 'insufficient_data', 'score': None, 'level': None}
 class DepartmentSummaryTests(SimpleTestCase):
     def test_averages_counts_and_order(self):
         result = services.summarize_departments([
-            ('Design', ok(2.0, 'Low')), ('Design', ok(4.0, 'Moderate')),
+            ('Design', ok(2.0, 'Low')), ('Design', ok(4.0, 'Moderate')), ('Design', ok(3.0, 'Low')),
             ('Engineering', ok(8.0, 'Severe')), ('Engineering', ok(6.0, 'High')), ('Engineering', NOT_OK),
-            ('People', NOT_OK),
+            ('People', NOT_OK), ('People', NOT_OK), ('People', NOT_OK),
         ])
         names = [d['department'] for d in result['departments']]
         self.assertEqual(names, ['Engineering', 'Design', 'People'])  # highest average first, no data last
@@ -439,13 +449,21 @@ class DepartmentSummaryTests(SimpleTestCase):
         self.assertEqual(eng['levels'], {'Low': 0, 'Moderate': 0, 'High': 1, 'Severe': 1})
         self.assertIsNone(result['departments'][2]['average_score'])
         org = result['organization']
-        self.assertEqual((org['employees'], org['assessed'], org['insufficient']), (6, 4, 2))
-        self.assertEqual(org['average_score'], 5.0)
+        self.assertEqual((org['employees'], org['assessed'], org['insufficient']), (9, 5, 4))
+        self.assertEqual(org['average_score'], 4.6)
 
     def test_blank_department_is_grouped(self):
-        result = services.summarize_departments([(None, ok(3.0, 'Low')), ('  ', ok(5.0, 'Moderate'))])
+        result = services.summarize_departments([(None, ok(3.0, 'Low')), ('  ', ok(5.0, 'Moderate')), ('', ok(4.0, 'Low'))])
         self.assertEqual([d['department'] for d in result['departments']], [services.NO_DEPARTMENT])
         self.assertEqual(result['departments'][0]['average_score'], 4.0)
+
+    def test_a_small_department_is_hidden_but_counted_in_the_organization(self):
+        result = services.summarize_departments([
+            ('Design', ok(2.0, 'Low')), ('Design', ok(4.0, 'Moderate')),     # only 2 people
+            ('Engineering', ok(8.0, 'Severe')), ('Engineering', ok(6.0, 'High')), ('Engineering', ok(7.0, 'High')),
+        ])
+        self.assertEqual([d['department'] for d in result['departments']], ['Engineering'])
+        self.assertEqual(result['organization']['employees'], 5)
 
     def test_empty_organization(self):
         result = services.summarize_departments([])
@@ -453,7 +471,7 @@ class DepartmentSummaryTests(SimpleTestCase):
         self.assertIsNone(result['organization']['average_score'])
 
     def test_no_person_level_data_is_returned(self):
-        result = services.summarize_departments([('Design', ok(2.0, 'Low'))])
+        result = services.summarize_departments([('Design', ok(2.0, 'Low'))] * 3)
         counts = {'employees', 'assessed', 'insufficient', 'average_score', 'levels'}
         self.assertEqual(set(result), {'organization', 'departments'})
         self.assertEqual(set(result['organization']), counts)
@@ -687,14 +705,22 @@ class AssessmentTests(SimpleTestCase):
         self.assertEqual(result, {'bat': None, 'combined': None})
 
     def test_survey_and_prediction_are_combined(self):
-        survey = SimpleNamespace(overall_score=Decimal('3.40'), submission_date=date(2026, 11, 25))
+        survey = SimpleNamespace(pk=5, overall_score=Decimal('3.40'), submission_date=date(2026, 11, 25))
         with patch('burnout.services._latest_survey', return_value=survey):
-            result = services.assessment(SimpleNamespace(pk=1), {'level': 'High'})
+            result = services.assessment(SimpleNamespace(pk=1), {'status': 'ok', 'level': 'High', 'survey_id': 5})
         self.assertEqual(result['bat'], {'score': 3.4, 'zone': 'red', 'date': '2026-11-25'})
         self.assertEqual(result['combined']['key'], 'strong_signal')
 
+    def test_a_prediction_of_an_older_survey_is_not_combined(self):
+        # February survey saved, the model failed: the January prediction must not be mixed in
+        survey = SimpleNamespace(pk=6, overall_score=Decimal('3.40'), submission_date=date(2026, 2, 25))
+        with patch('burnout.services._latest_survey', return_value=survey):
+            result = services.assessment(SimpleNamespace(pk=1), {'status': 'ok', 'level': 'High', 'survey_id': 5})
+        self.assertEqual(result['bat']['zone'], 'red')
+        self.assertIsNone(result['combined'])
+
     def test_no_prediction_means_no_combined_reading(self):
-        survey = SimpleNamespace(overall_score=Decimal('3.40'), submission_date=date(2026, 11, 25))
+        survey = SimpleNamespace(pk=5, overall_score=Decimal('3.40'), submission_date=date(2026, 11, 25))
         with patch('burnout.services._latest_survey', return_value=survey):
             result = services.assessment(SimpleNamespace(pk=1), {'level': None})
         self.assertEqual(result['bat']['zone'], 'red')

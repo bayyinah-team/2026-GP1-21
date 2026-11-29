@@ -365,6 +365,7 @@ function Factor({ factor }) {
         {factor.name}
         <span className="bt-sr">{raises ? ' (raises risk)' : ' (lowers risk)'}</span>
       </span>
+      {factor.estimated && <small className="bt-tip">Estimated: this answer was not available, so the model used a typical value.</small>}
       {tip && <small className="bt-tip">{tip}</small>}
     </div>
   );

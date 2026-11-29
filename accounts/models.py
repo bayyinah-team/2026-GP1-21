@@ -537,6 +537,17 @@ class BurnoutPrediction(models.Model):
         db_column='employee_id',
         related_name='burnout_predictions',
     )
+    # the survey this prediction was made from (one prediction per survey)
+    survey = models.OneToOneField(
+        'BurnoutSurvey',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column='survey_id',
+        related_name='prediction',
+    )
+    # inputs the model had to estimate because they were missing, comma separated
+    missing_inputs = models.CharField(max_length=500, blank=True, default='', db_column='missinginputs')
 
     class Meta:
         db_table = 'burnoutprediction'

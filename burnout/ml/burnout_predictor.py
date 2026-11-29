@@ -46,7 +46,7 @@ class BurnoutPredictor:
         missing = [c for c in self.columns if c not in employee]
 
         xt = self.prep.transform(row)
-        score = float(np.clip(self.model.predict(xt)[0], 0, 10))
+        score = round(float(np.clip(self.model.predict(xt)[0], 0, 10)), 2)   # round first so the level matches the shown score
 
         explanation = self.explainer(xt)
         impact = pd.Series(explanation.values[0]).groupby(self.original).sum()
@@ -63,7 +63,7 @@ class BurnoutPredictor:
             })
 
         return {
-            "burnout_score": round(score, 2),
+            "burnout_score": score,
             "burnout_level": score_to_level(score),
             "average_score": round(float(explanation.base_values[0]), 2),
             "top_factors": factors,

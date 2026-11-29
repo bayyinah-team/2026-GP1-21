@@ -75,15 +75,17 @@ def insufficient(missing):
         'top_factors': [],
         'missing_inputs': list(missing),
         'predicted_at': _today(),
+        'survey_id': None,
     }
 
 
-def _factor(name, contribution):
+def _factor(name, contribution, estimated=False):
     contribution = float(contribution)
     return {
         'name': FACTOR_LABELS.get(name, name),
         'direction': 'increases' if contribution > 0 else 'decreases',
         'contribution': round(abs(contribution), 2),
+        'estimated': estimated,     # True when the model had no real value for this input
     }
 
 
@@ -105,7 +107,7 @@ def run_prediction(employee, survey=None, today=None):
 
     today = today or timezone.localdate()
     survey = survey if survey is not None else _latest_survey(employee)
-    values, _missing = inputs.build(employee, survey, today)
+    values, missing = inputs.build(employee, survey, today)
     if 'stress_score' not in values:
         return None
 
@@ -116,6 +118,8 @@ def run_prediction(employee, survey=None, today=None):
             prediction_date=today,
             risk_score=Decimal(str(result['burnout_score'])),
             risk_level=result['burnout_level'],
+            survey=survey,
+            missing_inputs=','.join(missing),
         )
         PredictionFactor.objects.bulk_create([
             PredictionFactor(
@@ -146,16 +150,19 @@ def _latest_prediction(employee):
     )
 
 
-def _as_dict(prediction, missing):
+def _as_dict(prediction, missing=None):
+    if missing is None:
+        missing = [m for m in prediction.missing_inputs.split(',') if m]
     factors = list(prediction.factors.all())
     factors.sort(key=lambda f: abs(f.contribution), reverse=True)
     return {
         'status': 'ok',
         'score': float(prediction.risk_score),
         'level': prediction.risk_level,
-        'top_factors': [_factor(f.factor_name, f.contribution) for f in factors],
+        'top_factors': [_factor(f.factor_name, f.contribution, f.factor_name in missing) for f in factors],
         'missing_inputs': list(missing),
         'predicted_at': prediction.prediction_date.isoformat(),
+        'survey_id': prediction.survey_id,
     }
 
 
@@ -167,8 +174,7 @@ def predict(employee):
     prediction = _latest_prediction(employee)
     if prediction is None:
         return insufficient(['latest survey'])
-    _values, system_missing = inputs.system_inputs(employee, timezone.localdate())
-    return _as_dict(prediction, system_missing)
+    return _as_dict(prediction)
 
 
 def assessment(employee, prediction):
@@ -178,13 +184,16 @@ def assessment(employee, prediction):
     if survey is None or survey.overall_score is None:
         return {'bat': None, 'combined': None}
     zone = bat.zone('total', survey.overall_score)
+    # combine the BAT result and the model result only when both come from the same
+    # survey; a prediction of an older survey is never mixed with a newer one
+    same_survey = prediction.get('status') == 'ok' and prediction.get('survey_id') == survey.pk
     return {
         'bat': {
             'score': float(survey.overall_score),
             'zone': zone,
             'date': survey.submission_date.isoformat() if survey.submission_date else None,
         },
-        'combined': combined.combine(prediction.get('level'), zone),
+        'combined': combined.combine(prediction.get('level'), zone) if same_survey else None,
     }
 
 
@@ -195,7 +204,7 @@ def history(employee, limit=HISTORY_LIMIT):
         BurnoutPrediction.objects.filter(employee_id=employee.pk)
         .order_by('-prediction_date', '-predicted_id')[:limit]
     )
-    return [{**_as_dict(row, []), 'id': row.pk} for row in rows]
+    return [{**_as_dict(row), 'id': row.pk} for row in rows]
 
 
 def can_view(user, employee_id):
@@ -207,6 +216,7 @@ def can_view(user, employee_id):
 
 
 NO_DEPARTMENT = 'No department'
+MIN_DEPARTMENT_SIZE = 3     # a smaller department is not shown, so HR cannot read one person's result
 
 
 def _summary(predictions):
@@ -232,7 +242,11 @@ def summarize_departments(rows):
     by_department = {}
     for department, prediction in rows:
         by_department.setdefault((department or '').strip() or NO_DEPARTMENT, []).append(prediction)
-    departments = [{'department': name, **_summary(items)} for name, items in by_department.items()]
+    departments = [
+        {'department': name, **_summary(items)}
+        for name, items in by_department.items()
+        if len(items) >= MIN_DEPARTMENT_SIZE
+    ]
     departments.sort(key=lambda d: (d['average_score'] is None, -(d['average_score'] or 0), d['department']))
     return {'organization': _summary([p for _, p in rows]), 'departments': departments}
 
