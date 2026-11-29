@@ -126,8 +126,8 @@ class RecommendApiTests(APITestCase):
         cls.manager1 = make_user(org, 'manager1@acme.test', 'Manager')
         cls.manager2 = make_user(org, 'manager2@acme.test', 'Manager', 'Sales')
         cls.hr = make_user(org, 'hr@acme.test', 'HR')
-        boss1 = Manager.objects.create(user=cls.manager1, hire_date=date(2020, 1, 1))
-        boss2 = Manager.objects.create(user=cls.manager2, hire_date=date(2020, 1, 1))
+        boss1 = Manager.objects.create(user=cls.manager1)
+        boss2 = Manager.objects.create(user=cls.manager2)
 
         def employee(name, boss, department='IT'):
             user = make_user(org, f'{name}@acme.test', 'Employee', department)
@@ -450,7 +450,7 @@ class SkillsSavedWithTaskTests(APITestCase):
     def test_completed_task_with_saved_skill_counts_as_experience(self):
         org = Organization.objects.create(name='Acme')
         boss = make_user(org, 'boss@acme.test', 'Manager')
-        boss_record = Manager.objects.create(user=boss, hire_date=date(2020, 1, 1))
+        boss_record = Manager.objects.create(user=boss)
         lina = Employee.objects.create(user=make_user(org, 'lina@acme.test', 'Employee'),
                                        system_role='Employee', hire_date=date(2024, 1, 1),
                                        manager=boss_record)
@@ -480,7 +480,7 @@ class SkillsSavedWithTaskTests(APITestCase):
         boss = make_user(org, 'boss@acme.test', 'Manager')
         lina = Employee.objects.create(user=make_user(org, 'lina@acme.test', 'Employee'),
                                        system_role='Employee', hire_date=date(2024, 1, 1),
-                                       manager=Manager.objects.create(user=boss, hire_date=date(2020, 1, 1)))
+                                       manager=Manager.objects.create(user=boss))
         sql = Skill.objects.create(name='SQL')
         excel = Skill.objects.create(name='Excel')
         self.client.force_authenticate(boss)

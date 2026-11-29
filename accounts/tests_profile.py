@@ -59,7 +59,6 @@ class ManagerStorageTests(TestCase):
 
     def test_each_person_is_stored_in_one_table(self):
         self.assertFalse(Employee.objects.filter(pk=self.manager.pk).exists())
-        self.assertEqual(Manager.objects.get(pk=self.manager.pk).hire_date, date(2023, 5, 1))
         self.assertEqual(
             dict(Employee.objects.values_list('pk', 'system_role')),
             {self.hr.pk: 'HR', self.employee.pk: 'Employee'},
@@ -70,11 +69,11 @@ class ManagerStorageTests(TestCase):
             ['HR', 'Manager', 'Employee'],
         )
 
-    def test_manager_hire_date_is_shown_and_can_be_changed_by_hr(self):
+    def test_manager_has_no_hire_date(self):
         client = APIClient()
         client.force_authenticate(self.hr)
         url = reverse('employee-detail', args=[self.manager.pk])
-        self.assertEqual(str(client.get(url).data['hire_date']), '2023-05-01')
+        self.assertIsNone(client.get(url).data['hire_date'])
         response = client.patch(url, {'hire_date': '2022-03-01'}, format='json')
         self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(Manager.objects.get(pk=self.manager.pk).hire_date, date(2022, 3, 1))
+        self.assertIsNone(response.data['hire_date'])

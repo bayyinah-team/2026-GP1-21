@@ -108,7 +108,7 @@ def _create_account(
     # Managers are stored only in the manager table. Employees and HR are
     # stored in the employee table with their system_role.
     if role == 'Manager':
-        return user, Manager.objects.create(user=user, hire_date=hire_date)
+        return user, Manager.objects.create(user=user)
     employee = Employee.objects.create(
         user=user,
         system_role=role,
@@ -144,7 +144,7 @@ def _role_record(user):
 
 
 def _hire_date_of(user):
-    record = _role_record(user)
+    record = getattr(user, 'employee_record', None)   # managers have no hire date
     return record.hire_date if record is not None else None
 
 
@@ -1125,7 +1125,7 @@ class EmployeeDetailView(APIView):
         user.save()
         record_fields = []
         record = _role_record(user)   # manager row or employee row
-        if hire_date is not None:
+        if hire_date is not None and user.role != 'Manager':   # managers have no hire date
             record.hire_date = hire_date
             record_fields.append('hire_date')
         if change_manager:

@@ -97,7 +97,7 @@ class Command(BaseCommand):
                 email=f'kpi.manager{i}@scen.test', password=PASSWORD, org=org,
                 first_name='Manager', last_name=dept, department=dept,
             )
-            managers.append((Manager.objects.create(user=boss, hire_date=HIRED), dept))
+            managers.append((Manager.objects.create(user=boss), dept))
         projects = {m.pk: Project.objects.create(title=f'{d} project', manager=m) for m, d in managers}
 
         rows = []

@@ -192,7 +192,6 @@ class Manager(models.Model):
         db_column='user_id',
         related_name='manager_record',
     )
-    hire_date = models.DateField()
 
     class Meta:
         db_table = 'manager'

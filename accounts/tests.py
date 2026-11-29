@@ -106,12 +106,11 @@ class SchemaTests(SimpleTestCase):
         user = User(first_name='Raghad', last_name='Almutairi')
         self.assertEqual(user.display_name, 'Raghad Almutairi')
 
-    def test_hire_date_belongs_to_the_employee_and_manager_only(self):
-        for model in (Employee, Manager):
-            with self.subTest(model=model.__name__):
-                hire_date = model._meta.get_field('hire_date')
-                self.assertFalse(hire_date.null)
-                self.assertFalse(hire_date.blank)
+    def test_hire_date_belongs_to_the_employee_only(self):
+        hire_date = Employee._meta.get_field('hire_date')
+        self.assertFalse(hire_date.null)
+        self.assertFalse(hire_date.blank)
+        self.assertNotIn('hire_date', {field.name for field in Manager._meta.fields})
         self.assertNotIn(
             'hire_date',
             {field.name for field in User._meta.fields},
@@ -840,7 +839,7 @@ class AccountApiTests(SimpleTestCase):
         )
         self.assertNotIn('hire_date', create_user.call_args.kwargs)
         create_employee.assert_not_called()
-        create_manager.assert_called_once_with(user=user, hire_date='2024-01-15')
+        create_manager.assert_called_once_with(user=user)
         self.assertIs(employee, create_manager.return_value)
 
     def test_clean_seniority_accepts_levels_in_any_case_and_blank(self):
