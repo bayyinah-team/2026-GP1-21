@@ -45,7 +45,7 @@ def _send_invitation_email(user):
             f'{link}\n\n'
             'Best regards,\nBayyinah HR Team'
         ),
-        from_email=None,
+        from_email='bayyinahplatform4@gmail.com',
         recipient_list=[user.email],
         fail_silently=False,
     )
