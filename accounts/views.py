@@ -105,14 +105,16 @@ def _create_account(
         gender=gender,
         allowed_absence_days=allowed_absence_days,
     )
+    # Managers are stored only in the manager table. Employees and HR are
+    # stored in the employee table with their system_role.
+    if role == 'Manager':
+        return user, Manager.objects.create(user=user, hire_date=hire_date)
     employee = Employee.objects.create(
         user=user,
         system_role=role,
         hire_date=hire_date,
         manager=manager,
     )
-    if role == 'Manager':
-        Manager.objects.create(user=user)
     return user, employee
 
 
@@ -136,9 +138,14 @@ def _employees_visible_to(user):
     return employees.filter(user_id=user.pk)
 
 
+def _role_record(user):
+    """The manager row of a manager, or the employee row of an employee or HR."""
+    return getattr(user, 'manager_record', None) or getattr(user, 'employee_record', None)
+
+
 def _hire_date_of(user):
-    employee = getattr(user, 'employee_record', None)
-    return employee.hire_date if employee is not None else None
+    record = _role_record(user)
+    return record.hire_date if record is not None else None
 
 
 def _manager_of(user):
@@ -711,9 +718,9 @@ class CSVImportCancelView(APIView):
         serializer.is_valid(raise_exception=True)
         employee_ids = set(serializer.validated_data['employee_ids'])
         people = User.objects.filter(
+            Q(employee_record__isnull=False) | Q(manager_record__isnull=False),
             user_id__in=employee_ids,
             org_id=request.user.org_id,
-            employee_record__isnull=False,
         ).exclude(user_id=request.user.pk)
         if people.count() != len(employee_ids):
             return Response(
@@ -1116,16 +1123,16 @@ class EmployeeDetailView(APIView):
         for field, value in data.items():
             setattr(user, field, value)
         user.save()
-        employee_fields = []
-        employee = user.employee_record
+        record_fields = []
+        record = _role_record(user)   # manager row or employee row
         if hire_date is not None:
-            employee.hire_date = hire_date
-            employee_fields.append('hire_date')
+            record.hire_date = hire_date
+            record_fields.append('hire_date')
         if change_manager:
-            employee.manager = new_manager
-            employee_fields.append('manager')
-        if employee_fields:
-            employee.save(update_fields=employee_fields)
+            record.manager = new_manager
+            record_fields.append('manager')
+        if record_fields:
+            record.save(update_fields=record_fields)
         return Response(_employee_data(user))
 
 

@@ -77,8 +77,8 @@ class Command(BaseCommand):
             return user
 
         account('demo.hr@demo.test', 'Hala HR', 'HR')
-        boss = account('demo.manager@demo.test', 'Mona Manager', 'Manager')
-        manager = Manager.objects.create(user=boss)
+        boss = account('demo.manager@demo.test', 'Mona Manager', None)
+        manager = Manager.objects.create(user=boss, hire_date=HIRED)
         people = []
         for email, name in (
             ('demo.employee1@demo.test', 'Sara Employee'),
@@ -145,8 +145,7 @@ class Command(BaseCommand):
             email='demo.manager2@demo.test', password=PASSWORD, org=org,
             first_name='Khalid', last_name='Manager',
         )
-        Employee.objects.create(user=boss2, system_role='Manager', hire_date=HIRED)
-        manager2 = Manager.objects.create(user=boss2)
+        manager2 = Manager.objects.create(user=boss2, hire_date=HIRED)
         teams = [(first_manager, 'Operations'), (manager2, 'Engineering')]
         User.objects.filter(pk=first_boss.pk).update(department='Operations')
         User.objects.filter(pk=boss2.pk).update(department='Engineering')

@@ -106,10 +106,12 @@ class SchemaTests(SimpleTestCase):
         user = User(first_name='Raghad', last_name='Almutairi')
         self.assertEqual(user.display_name, 'Raghad Almutairi')
 
-    def test_hire_date_belongs_to_the_employee_only(self):
-        hire_date = Employee._meta.get_field('hire_date')
-        self.assertFalse(hire_date.null)
-        self.assertFalse(hire_date.blank)
+    def test_hire_date_belongs_to_the_employee_and_manager_only(self):
+        for model in (Employee, Manager):
+            with self.subTest(model=model.__name__):
+                hire_date = model._meta.get_field('hire_date')
+                self.assertFalse(hire_date.null)
+                self.assertFalse(hire_date.blank)
         self.assertNotIn(
             'hire_date',
             {field.name for field in User._meta.fields},
@@ -121,15 +123,20 @@ class SchemaTests(SimpleTestCase):
         self.assertEqual(User(job_title='Senior Network Engineer').role, 'HR')
 
     def test_role_comes_from_the_employee_system_role(self):
-        for role in ('HR', 'Employee', 'Manager'):
+        for role in ('HR', 'Employee'):
             with self.subTest(role=role):
                 user = User(user_id=1)
                 user.employee_record = Employee(system_role=role)
                 self.assertEqual(user.role, role)
 
-    def test_employee_system_role_holds_hr_employee_and_manager(self):
+    def test_manager_role_comes_from_the_manager_table(self):
+        user = User()
+        user.manager_record = Manager()
+        self.assertEqual(user.role, 'Manager')
+
+    def test_employee_system_role_holds_hr_and_employee_only(self):
         choices = dict(Employee._meta.get_field('system_role').choices)
-        self.assertEqual(set(choices), {'HR', 'Employee', 'Manager'})
+        self.assertEqual(set(choices), {'HR', 'Employee'})
 
     def test_organization_setup_requires_separate_names(self):
         serializer = OrganizationSetupSerializer(
@@ -807,7 +814,7 @@ class AccountApiTests(SimpleTestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn('detail', response.data)
 
-    def test_manager_account_has_manager_and_employee_rows(self):
+    def test_manager_account_has_only_a_manager_row(self):
         user = SimpleNamespace(pk=33)
         with (
             patch('accounts.views.User.objects.create_user', return_value=user) as create_user,
@@ -832,13 +839,9 @@ class AccountApiTests(SimpleTestCase):
             'Cyber Security Manager',
         )
         self.assertNotIn('hire_date', create_user.call_args.kwargs)
-        create_employee.assert_called_once_with(
-            user=user,
-            system_role='Manager',
-            hire_date='2024-01-15',
-            manager=None,
-        )
-        create_manager.assert_called_once_with(user=user)
+        create_employee.assert_not_called()
+        create_manager.assert_called_once_with(user=user, hire_date='2024-01-15')
+        self.assertIs(employee, create_manager.return_value)
 
     def test_clean_seniority_accepts_levels_in_any_case_and_blank(self):
         from .views import _clean_seniority

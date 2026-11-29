@@ -118,8 +118,10 @@ class User(AbstractBaseUser):
 
     @property
     def role(self):
+        # Employees and HR are stored in the employee table, told apart by
+        # system_role. Managers are stored only in the manager table.
         try:
-            return self.employee_record.system_role   # 'HR', 'Employee' or 'Manager'
+            return self.employee_record.system_role   # 'HR' or 'Employee'
         except Employee.DoesNotExist:
             pass
         if hasattr(self, 'manager_record'):
@@ -150,6 +152,9 @@ class User(AbstractBaseUser):
 
 
 class Employee(models.Model):
+    """Employees and HR professionals (told apart by system_role).
+    Managers are not stored here; they are in the manager table."""
+
     user = models.OneToOneField(
         User,
         primary_key=True,
@@ -162,7 +167,6 @@ class Employee(models.Model):
         choices=[
             ('HR', 'HR Professional'),
             ('Employee', 'Employee'),
-            ('Manager', 'Manager'),
         ],
     )
     hire_date = models.DateField()
@@ -188,6 +192,7 @@ class Manager(models.Model):
         db_column='user_id',
         related_name='manager_record',
     )
+    hire_date = models.DateField()
 
     class Meta:
         db_table = 'manager'

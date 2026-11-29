@@ -110,7 +110,7 @@ def make_user(org, email, role=None, manager=None, is_manager_row=False):
             manager=manager,
         )
     if is_manager_row or role == 'Manager':
-        Manager.objects.create(user=user)
+        Manager.objects.create(user=user, hire_date='2020-01-01')
     return user
 
 
