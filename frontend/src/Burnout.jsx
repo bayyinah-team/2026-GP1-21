@@ -328,6 +328,50 @@ export function EmployeeWellbeing() {
 
 const LEVELS = ['Low', 'Moderate', 'High', 'Severe'];
 
+// The BAT result is a colour zone in the backend; the manager sees the level in words.
+const BAT_LEVEL = { green: 'Low', orange: 'Moderate', red: 'High' };
+
+// Explains the words and colours of the list. Closed until the manager opens it.
+function ReadingGuide() {
+  return (
+    <details className="bt-guide">
+      <summary>How to read this</summary>
+      <div className="bt-guide-body">
+        <div>
+          <h4>Burnout status</h4>
+          <p>Puts the two results below together, so you see one answer per person.</p>
+          <ul>
+            <li><span className="bt-overall-chip bt-overall-strong_signal">Strong signal</span> The survey and the model both show a high risk. Follow up soon.</li>
+            <li><span className="bt-overall-chip bt-overall-check_in">Check in</span> The employee says they feel burned out, but the model does not. Trust their answers and talk to them.</li>
+            <li><span className="bt-overall-chip bt-overall-monitor">Monitor</span> The model shows a high risk but the employee&rsquo;s answers do not, or at least one result is in the middle range. Look again after the next survey.</li>
+            <li><span className="bt-overall-chip bt-overall-no_concern">No concern</span> Both results are low.</li>
+          </ul>
+        </div>
+        <div>
+          <h4>Model</h4>
+          <p>The predicted burnout risk, from 0 to 10, based on work data and the latest burnout survey.</p>
+          <ul>
+            <li><span className="bt-level bt-level-Low">Low</span> up to 3.5</li>
+            <li><span className="bt-level bt-level-Moderate">Moderate</span> above 3.5, up to 5.5</li>
+            <li><span className="bt-level bt-level-High">High</span> above 5.5, up to 7</li>
+            <li><span className="bt-level bt-level-Severe">Severe</span> above 7</li>
+          </ul>
+        </div>
+        <div>
+          <h4>BAT</h4>
+          <p>The employee&rsquo;s own answers to the burnout questionnaire (BAT-12).</p>
+          <ul>
+            <li><span className="bt-bat bt-bat-green">Low</span> a normal level</li>
+            <li><span className="bt-bat bt-bat-orange">Moderate</span> a possible risk</li>
+            <li><span className="bt-bat bt-bat-red">High</span> a high risk</li>
+          </ul>
+        </div>
+        <p className="bt-guide-note">These are estimates to help you notice who may need support. They are not a medical diagnosis.</p>
+      </div>
+    </details>
+  );
+}
+
 // A short suggestion shown under a factor that raises the risk.
 // It is matched by words in the factor name (the first match wins, so the more
 // specific rules come first), so it keeps working when the model's feature
@@ -410,7 +454,7 @@ function History({ employeeId }) {
                   </span>
                 ))}
               </td>
-              <td>{bat ? <span className={`bt-bat bt-bat-${bat.zone}`}>{bat.zone}</span> : <span className="bt-muted">-</span>}</td>
+              <td>{bat ? <span className={`bt-bat bt-bat-${bat.zone}`}>{BAT_LEVEL[bat.zone] || bat.zone}</span> : <span className="bt-muted">-</span>}</td>
             </tr>
           );
         })}
@@ -446,7 +490,7 @@ function MemberRow({ member }) {
         {ok && (
           <span className="bt-overall-bat">
             Model <strong>{member.level} {Number(member.score).toFixed(1)}</strong>
-            {member.bat && <> · BAT <span className={`bt-bat bt-bat-${member.bat.zone}`}>{member.bat.zone}</span></>}
+            {member.bat && <> · BAT <span className={`bt-bat bt-bat-${member.bat.zone}`}>{BAT_LEVEL[member.bat.zone] || member.bat.zone}</span></>}
           </span>
         )}
       </div>
@@ -528,6 +572,7 @@ function TeamBurnout() {
               <h3>Your team</h3>
               <p>Highest predicted risk first. The status compares the model prediction with the employee's own BAT survey answers.</p>
             </div>
+            <ReadingGuide />
             <div className="bt-search-row">
               <input
                 className="bt-search"

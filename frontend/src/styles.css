@@ -3708,3 +3708,15 @@ html:has(.lx) { scroll-behavior: smooth; }
 /* Setup page: the form is taller, so keep the feature list at the top of the
    left panel, right under the heading, instead of pushed to the bottom. */
 .auth-page:has(.setup-card) .auth-features { margin-top: 4px; }
+
+/* Manager: "How to read this" guide */
+.bt-guide { margin: 0 18px 8px; border: 1px solid var(--ws-border); border-radius: 10px; background: var(--ws-surface, #fff); }
+.bt-guide summary { padding: 9px 14px; color: var(--ws-text); font-size: 13.5px; font-weight: 600; cursor: pointer; }
+.bt-guide summary:focus-visible { outline: 3px solid var(--ws-orange); outline-offset: 2px; border-radius: 10px; }
+.bt-guide-body { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; padding: 4px 16px 16px; }
+.bt-guide-body h4 { margin: 0 0 4px; font-size: 13.5px; font-weight: 700; color: var(--ws-text); }
+.bt-guide-body p { margin: 0 0 8px; color: var(--ws-muted); font-size: 12.5px; line-height: 1.5; }
+.bt-guide-body ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; font-size: 12.5px; color: var(--ws-muted); line-height: 1.5; }
+.bt-guide-body li .bt-overall-chip, .bt-guide-body li .bt-level, .bt-guide-body li .bt-bat { margin-right: 6px; }
+.bt-guide-note { grid-column: 1 / -1; margin: 0; }
+@media (max-width: 860px) { .bt-guide-body { grid-template-columns: minmax(0, 1fr); } }
