@@ -1,0 +1,217 @@
+diff -ruN a/accounts/migrations/0035_remove_manager_hire_date.py b/accounts/migrations/0035_remove_manager_hire_date.py
+--- a/accounts/migrations/0035_remove_manager_hire_date.py	1970-01-01 03:00:00.000000000 +0300
++++ b/accounts/migrations/0035_remove_manager_hire_date.py	2026-11-29 21:54:55.792240489 +0300
+@@ -0,0 +1,15 @@
++from django.db import migrations
++
++
++class Migration(migrations.Migration):
++
++    dependencies = [
++        ('accounts', '0034_managers_only_in_manager_table'),
++    ]
++
++    operations = [
++        migrations.RemoveField(
++            model_name='manager',
++            name='hire_date',
++        ),
++    ]
+diff -ruN a/accounts/models.py b/accounts/models.py
+--- a/accounts/models.py	2026-11-29 21:54:55.785064290 +0300
++++ b/accounts/models.py	2026-11-29 21:54:55.792697608 +0300
+@@ -192,7 +192,6 @@
+         db_column='user_id',
+         related_name='manager_record',
+     )
+-    hire_date = models.DateField()
+ 
+     class Meta:
+         db_table = 'manager'
+diff -ruN a/accounts/tests.py b/accounts/tests.py
+--- a/accounts/tests.py	2026-11-29 21:54:55.785170567 +0300
++++ b/accounts/tests.py	2026-11-29 21:54:55.792772957 +0300
+@@ -106,12 +106,11 @@
+         user = User(first_name='Raghad', last_name='Almutairi')
+         self.assertEqual(user.display_name, 'Raghad Almutairi')
+ 
+-    def test_hire_date_belongs_to_the_employee_and_manager_only(self):
+-        for model in (Employee, Manager):
+-            with self.subTest(model=model.__name__):
+-                hire_date = model._meta.get_field('hire_date')
+-                self.assertFalse(hire_date.null)
+-                self.assertFalse(hire_date.blank)
++    def test_hire_date_belongs_to_the_employee_only(self):
++        hire_date = Employee._meta.get_field('hire_date')
++        self.assertFalse(hire_date.null)
++        self.assertFalse(hire_date.blank)
++        self.assertNotIn('hire_date', {field.name for field in Manager._meta.fields})
+         self.assertNotIn(
+             'hire_date',
+             {field.name for field in User._meta.fields},
+@@ -840,7 +839,7 @@
+         )
+         self.assertNotIn('hire_date', create_user.call_args.kwargs)
+         create_employee.assert_not_called()
+-        create_manager.assert_called_once_with(user=user, hire_date='2024-01-15')
++        create_manager.assert_called_once_with(user=user)
+         self.assertIs(employee, create_manager.return_value)
+ 
+     def test_clean_seniority_accepts_levels_in_any_case_and_blank(self):
+diff -ruN a/accounts/tests_profile.py b/accounts/tests_profile.py
+--- a/accounts/tests_profile.py	2026-11-29 21:54:55.785200994 +0300
++++ b/accounts/tests_profile.py	2026-11-29 21:54:55.792796742 +0300
+@@ -59,7 +59,6 @@
+ 
+     def test_each_person_is_stored_in_one_table(self):
+         self.assertFalse(Employee.objects.filter(pk=self.manager.pk).exists())
+-        self.assertEqual(Manager.objects.get(pk=self.manager.pk).hire_date, date(2023, 5, 1))
+         self.assertEqual(
+             dict(Employee.objects.values_list('pk', 'system_role')),
+             {self.hr.pk: 'HR', self.employee.pk: 'Employee'},
+@@ -70,11 +69,11 @@
+             ['HR', 'Manager', 'Employee'],
+         )
+ 
+-    def test_manager_hire_date_is_shown_and_can_be_changed_by_hr(self):
++    def test_manager_has_no_hire_date(self):
+         client = APIClient()
+         client.force_authenticate(self.hr)
+         url = reverse('employee-detail', args=[self.manager.pk])
+-        self.assertEqual(str(client.get(url).data['hire_date']), '2023-05-01')
++        self.assertIsNone(client.get(url).data['hire_date'])
+         response = client.patch(url, {'hire_date': '2022-03-01'}, format='json')
+         self.assertEqual(response.status_code, 200, response.data)
+-        self.assertEqual(Manager.objects.get(pk=self.manager.pk).hire_date, date(2022, 3, 1))
++        self.assertIsNone(response.data['hire_date'])
+diff -ruN a/accounts/views.py b/accounts/views.py
+--- a/accounts/views.py	2026-11-29 21:54:55.785231200 +0300
++++ b/accounts/views.py	2026-11-29 21:54:55.792826240 +0300
+@@ -108,7 +108,7 @@
+     # Managers are stored only in the manager table. Employees and HR are
+     # stored in the employee table with their system_role.
+     if role == 'Manager':
+-        return user, Manager.objects.create(user=user, hire_date=hire_date)
++        return user, Manager.objects.create(user=user)
+     employee = Employee.objects.create(
+         user=user,
+         system_role=role,
+@@ -144,7 +144,7 @@
+ 
+ 
+ def _hire_date_of(user):
+-    record = _role_record(user)
++    record = getattr(user, 'employee_record', None)   # managers have no hire date
+     return record.hire_date if record is not None else None
+ 
+ 
+@@ -1125,7 +1125,7 @@
+         user.save()
+         record_fields = []
+         record = _role_record(user)   # manager row or employee row
+-        if hire_date is not None:
++        if hire_date is not None and user.role != 'Manager':   # managers have no hire date
+             record.hire_date = hire_date
+             record_fields.append('hire_date')
+         if change_manager:
+diff -ruN a/goals/management/commands/seed_demo_kpi.py b/goals/management/commands/seed_demo_kpi.py
+--- a/goals/management/commands/seed_demo_kpi.py	2026-11-29 21:54:55.787552641 +0300
++++ b/goals/management/commands/seed_demo_kpi.py	2026-11-29 21:54:55.794736435 +0300
+@@ -78,7 +78,7 @@
+ 
+         account('demo.hr@demo.test', 'Hala HR', 'HR')
+         boss = account('demo.manager@demo.test', 'Mona Manager', None)
+-        manager = Manager.objects.create(user=boss, hire_date=HIRED)
++        manager = Manager.objects.create(user=boss)
+         people = []
+         for email, name in (
+             ('demo.employee1@demo.test', 'Sara Employee'),
+@@ -145,7 +145,7 @@
+             email='demo.manager2@demo.test', password=PASSWORD, org=org,
+             first_name='Khalid', last_name='Manager',
+         )
+-        manager2 = Manager.objects.create(user=boss2, hire_date=HIRED)
++        manager2 = Manager.objects.create(user=boss2)
+         teams = [(first_manager, 'Operations'), (manager2, 'Engineering')]
+         User.objects.filter(pk=first_boss.pk).update(department='Operations')
+         User.objects.filter(pk=boss2.pk).update(department='Engineering')
+diff -ruN a/goals/management/commands/seed_full_demo.py b/goals/management/commands/seed_full_demo.py
+--- a/goals/management/commands/seed_full_demo.py	2026-11-29 21:54:55.787567389 +0300
++++ b/goals/management/commands/seed_full_demo.py	2026-11-29 21:54:55.794753228 +0300
+@@ -129,7 +129,7 @@
+         self.projects = {}
+         for number, email, first, last, title, department, hired in MANAGERS:
+             boss = self.user(email, first, last, title, department, 'Male' if number != 2 else 'Female')
+-            row = Manager.objects.create(user=boss, hire_date=hired)
++            row = Manager.objects.create(user=boss)
+             self.managers[number] = row
+             self.projects[number] = [
+                 Project.objects.create(title=f'{department} Platform', manager=row),
+diff -ruN a/goals/management/commands/seed_kpi_scenarios.py b/goals/management/commands/seed_kpi_scenarios.py
+--- a/goals/management/commands/seed_kpi_scenarios.py	2026-11-29 21:54:55.787583179 +0300
++++ b/goals/management/commands/seed_kpi_scenarios.py	2026-11-29 21:54:55.794771066 +0300
+@@ -97,7 +97,7 @@
+                 email=f'kpi.manager{i}@scen.test', password=PASSWORD, org=org,
+                 first_name='Manager', last_name=dept, department=dept,
+             )
+-            managers.append((Manager.objects.create(user=boss, hire_date=HIRED), dept))
++            managers.append((Manager.objects.create(user=boss), dept))
+         projects = {m.pk: Project.objects.create(title=f'{d} project', manager=m) for m, d in managers}
+ 
+         rows = []
+diff -ruN a/goals/tests.py b/goals/tests.py
+--- a/goals/tests.py	2026-11-29 21:54:55.787797470 +0300
++++ b/goals/tests.py	2026-11-29 21:54:55.795021522 +0300
+@@ -110,7 +110,7 @@
+             manager=manager,
+         )
+     if is_manager_row or role == 'Manager':
+-        Manager.objects.create(user=user, hire_date='2020-01-01')
++        Manager.objects.create(user=user)
+     return user
+ 
+ 
+diff -ruN a/recommendations/tests.py b/recommendations/tests.py
+--- a/recommendations/tests.py	2026-11-29 21:54:55.788953363 +0300
++++ b/recommendations/tests.py	2026-11-29 21:54:55.796220934 +0300
+@@ -126,8 +126,8 @@
+         cls.manager1 = make_user(org, 'manager1@acme.test', 'Manager')
+         cls.manager2 = make_user(org, 'manager2@acme.test', 'Manager', 'Sales')
+         cls.hr = make_user(org, 'hr@acme.test', 'HR')
+-        boss1 = Manager.objects.create(user=cls.manager1, hire_date=date(2020, 1, 1))
+-        boss2 = Manager.objects.create(user=cls.manager2, hire_date=date(2020, 1, 1))
++        boss1 = Manager.objects.create(user=cls.manager1)
++        boss2 = Manager.objects.create(user=cls.manager2)
+ 
+         def employee(name, boss, department='IT'):
+             user = make_user(org, f'{name}@acme.test', 'Employee', department)
+@@ -450,7 +450,7 @@
+     def test_completed_task_with_saved_skill_counts_as_experience(self):
+         org = Organization.objects.create(name='Acme')
+         boss = make_user(org, 'boss@acme.test', 'Manager')
+-        boss_record = Manager.objects.create(user=boss, hire_date=date(2020, 1, 1))
++        boss_record = Manager.objects.create(user=boss)
+         lina = Employee.objects.create(user=make_user(org, 'lina@acme.test', 'Employee'),
+                                        system_role='Employee', hire_date=date(2024, 1, 1),
+                                        manager=boss_record)
+@@ -480,7 +480,7 @@
+         boss = make_user(org, 'boss@acme.test', 'Manager')
+         lina = Employee.objects.create(user=make_user(org, 'lina@acme.test', 'Employee'),
+                                        system_role='Employee', hire_date=date(2024, 1, 1),
+-                                       manager=Manager.objects.create(user=boss, hire_date=date(2020, 1, 1)))
++                                       manager=Manager.objects.create(user=boss))
+         sql = Skill.objects.create(name='SQL')
+         excel = Skill.objects.create(name='Excel')
+         self.client.force_authenticate(boss)
+diff -ruN a/workspace/tests.py b/workspace/tests.py
+--- a/workspace/tests.py	2026-11-29 21:54:55.789298046 +0300
++++ b/workspace/tests.py	2026-11-29 21:54:55.796533523 +0300
+@@ -163,7 +163,7 @@
+             hire_date='2020-01-01',
+         )
+     if manager or role == 'Manager':
+-        Manager.objects.create(user=user, hire_date='2020-01-01')
++        Manager.objects.create(user=user)
+     return user
+ 
+ 

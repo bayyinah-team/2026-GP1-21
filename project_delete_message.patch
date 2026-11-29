@@ -1,0 +1,81 @@
+diff --git a/frontend/src/Work.jsx b/frontend/src/Work.jsx
+index dd07c29..1e01beb 100644
+--- a/frontend/src/Work.jsx
++++ b/frontend/src/Work.jsx
+@@ -294,8 +294,7 @@ function DetailsContent({ role }) {
+ <button
+   className="ws-btn ws-btn-outline-danger"
+   type="button"
+-  disabled={deleting || completedTaskCount > 0}
+-  title={completedTaskCount > 0 ? 'A project with completed tasks cannot be deleted' : undefined}
++  disabled={deleting}
+   onClick={() => setConfirmingDelete(true)}
+ >
+   <Icon name="x" size={15} />
+@@ -423,9 +422,12 @@ function DetailsContent({ role }) {
+       )}
+       {isManager && confirmingDelete && (
+         <ConfirmDialog
+-          title={taskCount ? 'Delete this project and its tasks?' : 'Delete project'}
++          title={completedTaskCount > 0 ? 'This project cannot be deleted' : taskCount ? 'Delete this project and its tasks?' : 'Delete project'}
++          cancelLabel={completedTaskCount > 0 ? 'Close' : 'Cancel'}
+           message={
+-            taskCount
++            completedTaskCount > 0
++              ? "This project has completed tasks, so it cannot be deleted. Completed tasks count toward employees' KPI goals and experience history."
++              : taskCount
+               ? `"${project.name}" has ${taskCount} task${taskCount === 1 ? '' : 's'}. Deleting the project will also permanently delete ${taskCount === 1 ? 'it' : 'all of them'}.${linkedTaskCount ? ` ${linkedTaskCount} of these tasks count toward employee goals, so those goals may lose progress.` : ''} This cannot be undone.`
+               : `Delete "${project.name}"? This cannot be undone.`
+           }
+@@ -434,7 +436,7 @@ function DetailsContent({ role }) {
+           busy={deleting}
+           error={deleteError}
+           onCancel={cancelDeleteProject}
+-          onConfirm={deleteProject}
++          onConfirm={completedTaskCount > 0 ? undefined : deleteProject}
+         />
+       )}
+ 
+diff --git a/frontend/src/ui.jsx b/frontend/src/ui.jsx
+index f0f6562..564d149 100644
+--- a/frontend/src/ui.jsx
++++ b/frontend/src/ui.jsx
+@@ -384,6 +384,7 @@ export function ConfirmDialog({
+   children,
+   onConfirm,
+   onCancel,
++  cancelLabel = 'Cancel',
+ }) {
+   return createPortal(
+     <Modal title={title} onClose={busy ? noop : onCancel}>
+@@ -391,11 +392,13 @@ export function ConfirmDialog({
+       <p className="ws-description">{message}</p>
+       {children}
+       <div className="ws-form-actions">
+-        <button className={`ws-btn ${danger ? 'ws-btn-danger' : 'ws-btn-primary'}`} type="button" disabled={busy} onClick={onConfirm}>
+-          {busy ? busyLabel : confirmLabel}
+-        </button>
++        {onConfirm && (
++          <button className={`ws-btn ${danger ? 'ws-btn-danger' : 'ws-btn-primary'}`} type="button" disabled={busy} onClick={onConfirm}>
++            {busy ? busyLabel : confirmLabel}
++          </button>
++        )}
+         <button className="ws-btn ws-btn-secondary" type="button" disabled={busy} onClick={onCancel}>
+-          Cancel
++          {cancelLabel}
+         </button>
+       </div>
+     </Modal>,
+diff --git a/workspace/views.py b/workspace/views.py
+index 21615ea..030c2e0 100644
+--- a/workspace/views.py
++++ b/workspace/views.py
+@@ -241,7 +241,7 @@ class ProjectDetailView(APIView):
+         # the recommendations use.
+         if Task.objects.filter(project=project, status=COMPLETED).exists():
+             return Response(
+-                {'detail': 'This project has completed tasks, so it cannot be deleted.'},
++                {'detail': 'This project has completed tasks, so it cannot be deleted. Completed tasks count toward employees\' KPI goals and experience history.'},
+                 status=status.HTTP_400_BAD_REQUEST,
+             )
+         # Task.project is PROTECT, so the other tasks are deleted first, in the same

@@ -1,0 +1,564 @@
+diff --git a/accounts/migrations/0030_organization_survey_frequency.py b/accounts/migrations/0030_organization_survey_frequency.py
+new file mode 100644
+index 0000000..141dc91
+--- /dev/null
++++ b/accounts/migrations/0030_organization_survey_frequency.py
+@@ -0,0 +1,30 @@
++from django.db import migrations, models
++
++
++class Migration(migrations.Migration):
++
++    dependencies = [
++        ('accounts', '0029_goal_approval'),
++    ]
++
++    operations = [
++        migrations.AddField(
++            model_name='organization',
++            name='survey_frequency',
++            field=models.CharField(
++                choices=[
++                    ('monthly', 'Every month'),
++                    ('quarterly', 'Every 3 months'),
++                    ('semiannual', 'Every 6 months'),
++                    ('manual', 'Manual (HR sends it)'),
++                ],
++                default='quarterly',
++                max_length=20,
++            ),
++        ),
++        migrations.AddField(
++            model_name='organization',
++            name='survey_opened_on',
++            field=models.DateField(blank=True, null=True),
++        ),
++    ]
+diff --git a/accounts/models.py b/accounts/models.py
+index 0cc2995..374d91d 100644
+--- a/accounts/models.py
++++ b/accounts/models.py
+@@ -3,8 +3,21 @@ from django.db import models
+ 
+ 
+ class Organization(models.Model):
++    # How often the burnout survey opens. HR chooses it. With 'manual' the
++    # survey opens only when HR sends it (survey_opened_on = the day it was sent).
++    SURVEY_FREQUENCIES = [
++        ('monthly', 'Every month'),
++        ('quarterly', 'Every 3 months'),
++        ('semiannual', 'Every 6 months'),
++        ('manual', 'Manual (HR sends it)'),
++    ]
++
+     id = models.AutoField(primary_key=True)
+     name = models.CharField(max_length=255)
++    survey_frequency = models.CharField(
++        max_length=20, choices=SURVEY_FREQUENCIES, default='quarterly',
++    )
++    survey_opened_on = models.DateField(blank=True, null=True)
+ 
+     class Meta:
+         db_table = 'organization'
+diff --git a/burnout/combined.py b/burnout/combined.py
+index cef7eb9..8188f91 100644
+--- a/burnout/combined.py
++++ b/burnout/combined.py
+@@ -35,13 +35,13 @@ MONITOR_MODEL = {
+     'label': 'Monitor',
+     'message': (
+         'The model sees a high risk in the work data, but the employee\'s own answers do not. '
+-        'It may be an early sign or a coincidence. Look again next month.'
++        'It may be an early sign or a coincidence. Look again after the next survey.'
+     ),
+ }
+ MONITOR_MIDDLE = {
+     'key': 'monitor',
+     'label': 'Monitor',
+-    'message': 'At least one result is in the middle range. Look again next month.',
++    'message': 'At least one result is in the middle range. Look again after the next survey.',
+ }
+ NO_CONCERN = {
+     'key': 'no_concern',
+diff --git a/burnout/surveys.py b/burnout/surveys.py
+index 9941528..88c198a 100644
+--- a/burnout/surveys.py
++++ b/burnout/surveys.py
+@@ -1,5 +1,7 @@
+ """Saving the BAT survey (table burnoutsurvey) and the one-survey-per-period rule.
+ 
++How often the survey opens is set by HR per organization (see current_window).
++
+ Writes ONE row per submitted survey into the existing table burnoutsurvey
+ (no schema change). The row holds the four dimension scores, the overall score,
+ the submission date and the 10 answers used by the burnout prediction model
+@@ -16,14 +18,22 @@ from accounts.models import BurnoutSurvey, Employee
+ 
+ from . import bat
+ 
+-# Length of one survey period, in calendar months: 1 = monthly, 3 = quarterly.
+-PERIOD_MONTHS = 1
++# HR chooses how often the survey opens (Organization.survey_frequency).
++# Length of one period in calendar months; 'manual' has no fixed length: the
++# survey is open from the day HR sends it (Organization.survey_opened_on).
++FREQUENCY_MONTHS = {'monthly': 1, 'quarterly': 3, 'semiannual': 6}
++DEFAULT_FREQUENCY = 'quarterly'
++PERIOD_MONTHS = FREQUENCY_MONTHS[DEFAULT_FREQUENCY]
+ 
+ 
+ class AlreadySubmitted(Exception):
+     """The employee already submitted the survey in the current period."""
+ 
+ 
++class SurveyClosed(Exception):
++    """Manual mode and HR has not sent a survey yet."""
++
++
+ def period_start(day, months=PERIOD_MONTHS):
+     """First day of the period that contains `day`."""
+     index = day.year * 12 + day.month - 1
+@@ -36,44 +46,68 @@ def next_period_start(day, months=PERIOD_MONTHS):
+     return date(index // 12, index % 12 + 1, 1)
+ 
+ 
+-def submission_in_period(employee, today):
++def current_window(employee, today):
++    """The period the employee's organization is in now, as
++    {'since': first day of the period, 'next': first day of the next one}.
++    Manual mode: 'since' is the day HR sent the survey and 'next' is None.
++    Returns None when the mode is manual and nothing was sent yet. Read only."""
++    org = employee.user.org
++    frequency = org.survey_frequency or DEFAULT_FREQUENCY
++    if frequency == 'manual':
++        if org.survey_opened_on is None:
++            return None
++        return {'since': org.survey_opened_on, 'next': None}
++    months = FREQUENCY_MONTHS.get(frequency, PERIOD_MONTHS)
++    return {'since': period_start(today, months), 'next': next_period_start(today, months)}
++
++
++def submission_in_period(employee, today, window=None):
+     """The employee's survey row in the current period, or None. Read only."""
++    window = window or current_window(employee, today)
++    if window is None:
++        return None
+     return (
+         BurnoutSurvey.objects
+-        .filter(employee_id=employee.pk, submission_date__gte=period_start(today))
++        .filter(employee_id=employee.pk, submission_date__gte=window['since'])
+         .order_by('-submission_date', '-survey_id')
+         .first()
+     )
+ 
+ 
+-def _status(row, today):
++def _status(row, window):
++    if window is None:
++        return {'status': 'closed', 'submitted_on': None, 'next_available': None}
+     if row is None:
+         return {'status': 'available', 'submitted_on': None, 'next_available': None}
+     return {
+         'status': 'submitted',
+         'submitted_on': row.submission_date.isoformat(),
+-        'next_available': next_period_start(today).isoformat(),
++        'next_available': window['next'].isoformat() if window['next'] else None,
+     }
+ 
+ 
+ def status_for(employee, today=None):
+     today = today or timezone.localdate()
+-    return _status(submission_in_period(employee, today), today)
++    window = current_window(employee, today)
++    return _status(submission_in_period(employee, today, window), window)
+ 
+ 
+ def submit(employee, answers, model_answers, today=None):
+     """Score the BAT answers, add the model answers and save one row.
+ 
+     `model_answers` is the cleaned dict from model_inputs.validate (all 10
+-    questions). Raises AlreadySubmitted / ValueError."""
++    questions). Raises AlreadySubmitted / SurveyClosed / ValueError."""
+     today = today or timezone.localdate()
+     result = bat.score_answers(answers)          # ValueError if the answers are invalid
++    window = current_window(employee, today)
++    if window is None:
++        raise SurveyClosed()
+     scores = {name: Decimal(str(value)) for name, value in result['scores'].items()}
+ 
+     with transaction.atomic():
+         # Lock the employee row so a double click cannot save two surveys.
+         Employee.objects.select_for_update().get(pk=employee.pk)
+-        if submission_in_period(employee, today) is not None:
++        if submission_in_period(employee, today, window) is not None:
+             raise AlreadySubmitted()
+         row = BurnoutSurvey.objects.create(
+             employee_id=employee.pk,
+@@ -85,7 +119,7 @@ def submit(employee, answers, model_answers, today=None):
+             overall_score=scores['total'],
+             **model_answers,
+         )
+-    return _status(row, today)
++    return _status(row, window)
+ 
+ 
+ def bat_history(employee, limit=12):
+diff --git a/burnout/tests.py b/burnout/tests.py
+index 473cf5c..61a5b37 100644
+--- a/burnout/tests.py
++++ b/burnout/tests.py
+@@ -240,13 +240,59 @@ class PeriodTests(SimpleTestCase):
+         self.assertEqual(surveys.next_period_start(date(2026, 11, 12), 3), date(2027, 1, 1))
+         self.assertEqual(surveys.period_start(date(2026, 2, 20), 3), date(2026, 1, 1))
+ 
+-    def test_default_is_monthly(self):
+-        self.assertEqual(surveys.PERIOD_MONTHS, 1)
++    def test_default_is_every_three_months(self):
++        self.assertEqual(surveys.DEFAULT_FREQUENCY, 'quarterly')
++        self.assertEqual(surveys.FREQUENCY_MONTHS, {'monthly': 1, 'quarterly': 3, 'semiannual': 6})
++
++    def test_half_year_period(self):
++        self.assertEqual(surveys.period_start(date(2026, 11, 12), 6), date(2026, 7, 1))
++        self.assertEqual(surveys.next_period_start(date(2026, 11, 12), 6), date(2027, 1, 1))
++
++
++def employee_in(frequency, opened_on=None):
++    org = SimpleNamespace(survey_frequency=frequency, survey_opened_on=opened_on)
++    return SimpleNamespace(pk=7, user=SimpleNamespace(org=org))
++
++
++class CurrentWindowTests(SimpleTestCase):
++    today = date(2026, 11, 12)
++
++    def test_each_frequency(self):
++        cases = {
++            'monthly': (date(2026, 11, 1), date(2026, 12, 1)),
++            'quarterly': (date(2026, 10, 1), date(2027, 1, 1)),
++            'semiannual': (date(2026, 7, 1), date(2027, 1, 1)),
++        }
++        for frequency, (since, nxt) in cases.items():
++            window = surveys.current_window(employee_in(frequency), self.today)
++            self.assertEqual(window, {'since': since, 'next': nxt}, frequency)
++
++    def test_manual_is_closed_until_hr_sends(self):
++        self.assertIsNone(surveys.current_window(employee_in('manual'), self.today))
++        window = surveys.current_window(employee_in('manual', date(2026, 11, 10)), self.today)
++        self.assertEqual(window, {'since': date(2026, 11, 10), 'next': None})
++
++    def test_manual_status_closed_then_available(self):
++        self.assertEqual(
++            surveys.status_for(employee_in('manual'), today=self.today),
++            {'status': 'closed', 'submitted_on': None, 'next_available': None},
++        )
++        with patch.object(surveys, 'submission_in_period', return_value=None):
++            self.assertEqual(
++                surveys.status_for(employee_in('manual', date(2026, 11, 10)), today=self.today)['status'],
++                'available',
++            )
++
++    def test_manual_submit_refused_while_closed(self):
++        with patch.object(surveys, 'BurnoutSurvey') as table:
++            with self.assertRaises(surveys.SurveyClosed):
++                surveys.submit(employee_in('manual'), [3] * 12, {'stress_score': 5}, today=self.today)
++        table.objects.create.assert_not_called()
+ 
+ 
+ class SurveySaveTests(SimpleTestCase):
+     """No database: the table access is replaced by mocks."""
+-    employee = SimpleNamespace(pk=7)
++    employee = employee_in('monthly')
+     answers = [5, 5, 5, 1, 1, 1, 3, 3, 3, 2, 2, 2]
+     model_answers = {'stress_score': 8, 'ai_tools_daily': True}
+ 
+@@ -688,3 +734,50 @@ class AssessmentTests(SimpleTestCase):
+             result = services.assessment(SimpleNamespace(pk=1), {'level': None})
+         self.assertEqual(result['bat']['zone'], 'red')
+         self.assertIsNone(result['combined'])
++
++
++class SurveySettingsViewTests(SimpleTestCase):
++    def hr(self, frequency='quarterly', opened_on=None):
++        org = SimpleNamespace(survey_frequency=frequency, survey_opened_on=opened_on, save=MagicMock())
++        return SimpleNamespace(role='HR', is_authenticated=True, pk=1, org=org)
++
++    def call(self, view, method, user, data=None):
++        factory = APIRequestFactory()
++        request = factory.get('/x/') if method == 'get' else getattr(factory, method)('/x/', data, format='json')
++        force_authenticate(request, user=user)
++        return view.as_view()(request)
++
++    def test_only_hr(self):
++        from burnout.views import SurveySettingsView
++        for role in ('Manager', 'Employee'):
++            user = SimpleNamespace(role=role, is_authenticated=True, pk=2)
++            with patch('goals.permissions.is_hr', return_value=False):
++                self.assertEqual(self.call(SurveySettingsView, 'get', user).status_code, 403)
++
++    def test_hr_reads_and_changes_the_frequency(self):
++        from burnout.views import SurveySettingsView
++        user = self.hr()
++        with patch('goals.permissions.is_hr', return_value=True):
++            self.assertEqual(self.call(SurveySettingsView, 'get', user).data['frequency'], 'quarterly')
++            response = self.call(SurveySettingsView, 'put', user, {'frequency': 'semiannual'})
++        self.assertEqual(response.status_code, 200)
++        self.assertEqual(user.org.survey_frequency, 'semiannual')
++        user.org.save.assert_called_once()
++
++    def test_unknown_frequency_is_refused(self):
++        from burnout.views import SurveySettingsView
++        user = self.hr()
++        with patch('goals.permissions.is_hr', return_value=True):
++            response = self.call(SurveySettingsView, 'put', user, {'frequency': 'weekly'})
++        self.assertEqual(response.status_code, 400)
++        self.assertEqual(user.org.survey_frequency, 'quarterly')
++
++    def test_send_works_only_in_manual_mode(self):
++        from burnout.views import SurveySendView
++        with patch('goals.permissions.is_hr', return_value=True):
++            auto = self.hr('monthly')
++            self.assertEqual(self.call(SurveySendView, 'post', auto).status_code, 400)
++            manual = self.hr('manual')
++            response = self.call(SurveySendView, 'post', manual)
++        self.assertEqual(response.status_code, 200)
++        self.assertIsNotNone(manual.org.survey_opened_on)
+diff --git a/burnout/urls.py b/burnout/urls.py
+index 8ed3b92..20d33bb 100644
+--- a/burnout/urls.py
++++ b/burnout/urls.py
+@@ -6,6 +6,8 @@ from .views import (
+     BurnoutPredictionView,
+     DepartmentBurnoutView,
+     SurveyQuestionsView,
++    SurveySendView,
++    SurveySettingsView,
+     TeamBurnoutView,
+ )
+ 
+@@ -15,5 +17,7 @@ urlpatterns = [
+     path('team/', TeamBurnoutView.as_view(), name='burnout-team'),
+     path('departments/', DepartmentBurnoutView.as_view(), name='burnout-departments'),
+     path('bat/', BatSurveyView.as_view(), name='bat-survey'),
++    path('survey-settings/', SurveySettingsView.as_view(), name='survey-settings'),
++    path('survey-settings/send/', SurveySendView.as_view(), name='survey-send'),
+     path('bat/questions/', SurveyQuestionsView.as_view(), name='bat-questions'),
+ ]
+diff --git a/burnout/views.py b/burnout/views.py
+index b95cd9a..3e89c8b 100644
+--- a/burnout/views.py
++++ b/burnout/views.py
+@@ -1,9 +1,10 @@
++from django.utils import timezone
+ from rest_framework import status
+ from rest_framework.permissions import IsAuthenticated
+ from rest_framework.response import Response
+ from rest_framework.views import APIView
+ 
+-from accounts.models import Employee
++from accounts.models import Employee, Organization
+ from goals.permissions import IsHR, IsManager
+ from workspace.permissions import is_employee, is_manager
+ 
+@@ -84,9 +85,11 @@ def employee_of(user):
+ 
+ 
+ class BatSurveyView(APIView):
+-    """The monthly BAT survey of the signed-in employee.
++    """The BAT survey of the signed-in employee. HR chooses how often it opens
++    (every month, 3 months, 6 months, or only when HR sends it).
+ 
+-    GET  -> {"status": "available" | "submitted", "submitted_on", "next_available"}
++    GET  -> {"status": "available" | "submitted" | "closed", "submitted_on", "next_available"}
++            ("closed": manual mode and HR has not sent the survey yet)
+     POST -> body {"answers": [12 numbers from 1 to 5],
+                   "model_answers": {the 10 questions of model_inputs.QUESTIONS}};
+             all are required. Saves one row in burnoutsurvey and answers with the
+@@ -117,6 +120,11 @@ class BatSurveyView(APIView):
+             return Response({'model_answers': model_problems}, status=status.HTTP_400_BAD_REQUEST)
+         try:
+             result = surveys.submit(employee, answers, model_answers)
++        except surveys.SurveyClosed:
++            return Response(
++                {'detail': 'No survey is open right now. HR has not sent one yet.'},
++                status=status.HTTP_409_CONFLICT,
++            )
+         except surveys.AlreadySubmitted:
+             return Response(
+                 {'detail': 'You already submitted the survey for this period.'},
+@@ -173,3 +181,55 @@ class DepartmentBurnoutView(APIView):
+ 
+     def get(self, request):
+         return Response(services.departments_for_org(request.user.org_id))
++
++
++def survey_settings(org):
++    return {
++        'frequency': org.survey_frequency,
++        'options': [{'value': value, 'label': label} for value, label in Organization.SURVEY_FREQUENCIES],
++        'last_sent_on': org.survey_opened_on.isoformat() if org.survey_opened_on else None,
++    }
++
++
++class SurveySettingsView(APIView):
++    """GET/PUT /api/burnout/survey-settings/  (HR only)
++
++    How often the survey opens for the whole organization. PUT body:
++    {"frequency": "monthly" | "quarterly" | "semiannual" | "manual"}."""
++
++    permission_classes = [IsHR]
++
++    def get(self, request):
++        return Response(survey_settings(request.user.org))
++
++    def put(self, request):
++        frequency = request.data.get('frequency') if hasattr(request.data, 'get') else None
++        if frequency not in dict(Organization.SURVEY_FREQUENCIES):
++            return Response(
++                {'frequency': 'Choose monthly, quarterly, semiannual or manual.'},
++                status=status.HTTP_400_BAD_REQUEST,
++            )
++        org = request.user.org
++        org.survey_frequency = frequency
++        org.save(update_fields=['survey_frequency'])
++        return Response(survey_settings(org))
++
++
++class SurveySendView(APIView):
++    """POST /api/burnout/survey-settings/send/  (HR only)
++
++    Manual mode: opens the survey now for every employee of the organization.
++    Employees who already answered today are not asked again today."""
++
++    permission_classes = [IsHR]
++
++    def post(self, request):
++        org = request.user.org
++        if org.survey_frequency != 'manual':
++            return Response(
++                {'detail': 'The survey opens on its own schedule. Choose "Manual" to send it yourself.'},
++                status=status.HTTP_400_BAD_REQUEST,
++            )
++        org.survey_opened_on = timezone.localdate()
++        org.save(update_fields=['survey_opened_on'])
++        return Response(survey_settings(org))
+diff --git a/frontend/src/Burnout.jsx b/frontend/src/Burnout.jsx
+index 1ef88dd..5dfab66 100644
+--- a/frontend/src/Burnout.jsx
++++ b/frontend/src/Burnout.jsx
+@@ -32,6 +32,19 @@ function Submitted({ status, t }) {
+   );
+ }
+ 
++// Manual mode: HR has not sent a survey yet.
++function Closed({ t }) {
++  return (
++    <section className="ws-card bat-done">
++      <span className="bat-done-icon"><Icon name="clock" size={26} /></span>
++      <div>
++        <h3>{t.closedTitle}</h3>
++        <p>{t.closedText}</p>
++      </div>
++    </section>
++  );
++}
++
+ // One extra question (the questions come from the backend: GET /api/burnout/bat/questions/).
+ // Whole numbers use small squares (a number with + and - buttons when there are more
+ // than MAX_SQUARES numbers, e.g. vacation days 0-30), hours of sleep a number box,
+@@ -197,6 +210,8 @@ function Survey() {
+     );
+   }
+ 
++  if (status.status === 'closed') return <div className={`bat-form bat-${t.dir}`} dir={t.dir} lang={language}><Closed t={t} /></div>;
++
+   if (status.status === 'submitted') return <div className={`bat-form bat-${t.dir}`} dir={t.dir} lang={language}><Submitted status={status} t={t} /></div>;
+ 
+   return (
+@@ -360,7 +375,7 @@ function History({ employeeId }) {
+ 
+   if (error) return <p className="bt-muted bt-history-note">{error}</p>;
+   if (!data) return <p className="bt-muted bt-history-note">Loading…</p>;
+-  if (data.predictions.length === 0) return <p className="bt-muted bt-history-note">No saved predictions yet. One is saved each time the employee sends the monthly survey.</p>;
++  if (data.predictions.length === 0) return <p className="bt-muted bt-history-note">No saved predictions yet. One is saved each time the employee sends the survey.</p>;
+ 
+   const batByDate = Object.fromEntries(data.bat.map((row) => [row.date, row]));
+   return (
+@@ -888,6 +903,72 @@ function DepartmentTable({ data }) {
+   );
+ }
+ 
++// HR: how often the survey opens for the whole organization.
++function SurveySchedule() {
++  const { banner, success, failure, clear } = useBanner();
++  const [settings, setSettings] = useState(null);
++  const [choice, setChoice] = useState('');
++  const [busy, setBusy] = useState(false);
++
++  useEffect(() => {
++    getJson('/api/burnout/survey-settings/')
++      .then((data) => { setSettings(data); setChoice(data.frequency); })
++      .catch(failure);
++  }, [failure]);
++
++  async function save() {
++    setBusy(true);
++    try {
++      const data = await sendJson('/api/burnout/survey-settings/', 'PUT', { frequency: choice });
++      setSettings(data);
++      success('Survey schedule saved.');
++    } catch (error) {
++      failure(error);
++    } finally {
++      setBusy(false);
++    }
++  }
++
++  async function sendNow() {
++    setBusy(true);
++    try {
++      setSettings(await sendJson('/api/burnout/survey-settings/send/', 'POST', {}));
++      success('The survey is now open for all employees.');
++    } catch (error) {
++      failure(error);
++    } finally {
++      setBusy(false);
++    }
++  }
++
++  if (!settings) return <Banner {...banner} onClose={clear} />;
++  const manual = settings.frequency === 'manual';
++  return (
++    <section className="ws-card bc-card">
++      <Banner {...banner} onClose={clear} />
++      <div className="ws-card-head">
++        <h3>Survey schedule</h3>
++        <p>How often employees are asked to answer the burnout survey.</p>
++      </div>
++      <div className="bc-body">
++        <label className="ws-hint" htmlFor="survey-frequency">Send the survey</label>
++        <div className="bc-toolbar">
++          <select id="survey-frequency" className="ws-input" value={choice} onChange={(event) => setChoice(event.target.value)}>
++            {settings.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
++          </select>
++          <button type="button" className="ws-btn ws-btn-sm ws-btn-primary" disabled={busy || choice === settings.frequency} onClick={save}>Save</button>
++          {manual && (
++            <button type="button" className="ws-btn ws-btn-sm ws-btn-secondary" disabled={busy} onClick={sendNow}>Send survey now</button>
++          )}
++        </div>
++        {manual && (
++          <p className="bat-note">{settings.last_sent_on ? `Last sent on ${formatDate(settings.last_sent_on)}.` : 'No survey has been sent yet.'}</p>
++        )}
++      </div>
++    </section>
++  );
++}
++
+ function DepartmentBurnout() {
+   const { banner, failure, clear } = useBanner();
+   const [data, setData] = useState(null);
+@@ -907,6 +988,7 @@ function DepartmentBurnout() {
+   return (
+     <div className="bt-page bc-page">
+       <Banner {...banner} onClose={clear} />
++      <SurveySchedule />
+       {data === null ? (
+         <TableSkeleton />
+       ) : data.departments.length === 0 ? (
