@@ -2,6 +2,7 @@
 
 Bayyinah is a people-management and employee-onboarding application with role-aware workspaces for HR professionals, managers, and employees. It is designed mainly for Small and Medium-sized Enterprises (SMEs) in Saudi Arabia. Its goal is to combine daily work tracking with employee well-being in one system, helping HR professionals and managers detect burnout risk early and make better decisions.
 
+Note: The Gmail app password for the Bayyinah sender account (bayyinahplatform4@gmail.com) is not included in this repository for security reasons. Without it, the system runs normally, but invitation and password reset emails are not sent. To test the email features, please contact Raghad Almutairi at 445200235@student.ksu.edu.sa to receive the app password.
 
 ## Technologies Used
 
