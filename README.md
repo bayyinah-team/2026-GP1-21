@@ -5,7 +5,7 @@ Bayyinah is a people-management and employee-onboarding application with role-aw
 
 ## Technologies Used
 
-	•	Languages: Python, JS, html, css
+	•	Languages: Python, JS, css
 	•	Frontend: React, Vite
 	•	Backend: Django, Django REST Framework
 	•	Database: PostgreSQL
