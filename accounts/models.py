@@ -1,4 +1,7 @@
+from datetime import time
+
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager
+from django.core.validators import MaxValueValidator
 from django.db import models
 
 
@@ -18,9 +21,27 @@ class Organization(models.Model):
         max_length=20, choices=SURVEY_FREQUENCIES, default='quarterly',
     )
     survey_opened_on = models.DateField(blank=True, null=True)
+    # Workday settings, chosen by HR and used by attendance (Saudi Arabia time).
+    # A check-in after workday_start + grace_minutes is late; a check-out before
+    # workday_end - grace_minutes is an early leave.
+    workday_start = models.TimeField(default=time(8, 0))
+    workday_end = models.TimeField(default=time(16, 0))
+    grace_minutes = models.PositiveSmallIntegerField(
+        default=15, validators=[MaxValueValidator(120)],
+    )
 
     class Meta:
         db_table = 'organization'
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(workday_end__gt=models.F('workday_start')),
+                name='organization_workday_end_after_start',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(grace_minutes__lte=120),
+                name='organization_grace_minutes_max_120',
+            ),
+        ]
 
     def __str__(self):
         return self.name
@@ -311,7 +332,13 @@ class AttendanceRecord(models.Model):
     attendance_date = models.DateField()
     check_in_time = models.TimeField(blank=True, null=True)
     check_out_time = models.TimeField(blank=True, null=True)
-    status = models.CharField(max_length=50, blank=True, null=True)
+    # Saved when the employee checks in / out (or HR corrects the times), using
+    # the organization's workday settings at that moment, so later changes to
+    # the settings do not change past records. The displayed status is derived
+    # (attendance.services.day_status) and is not stored; leave is read from
+    # LeaveRequest and is never written here.
+    is_late = models.BooleanField(default=False)
+    left_early = models.BooleanField(default=False)
 
     class Meta:
         db_table = 'attendancerecord'

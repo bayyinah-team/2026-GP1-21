@@ -6,6 +6,7 @@ import { EmployeeWellbeing, HRBurnout, ManagerBurnout } from './Burnout.jsx';
 import { Home } from './Home.jsx';
 import { EmployeePerformance, HRPerformance, ManagerGoals } from './Performance.jsx';
 import { Profile } from './Profile.jsx';
+import { HRAttendance, MyAttendance } from './Attendance.jsx';
 import { HrTeam, ManagerTeam } from './Team.jsx';
 import { enhanceSelects } from './ui.jsx';
 import { EmployeeTasks, ManagerProjects, ManagerTasks, ProjectDetails } from './Work.jsx';
@@ -30,8 +31,10 @@ const pages = {
   '/employee/tasks': EmployeeTasks,
   '/employee/performance': EmployeePerformance,
   '/employee/wellbeing': EmployeeWellbeing,
+  '/employee/attendance': MyAttendance,
   '/hr/performance': HRPerformance,
   '/hr/burnout': HRBurnout,
+  '/hr/attendance': HRAttendance,
   '/hr/team': HrTeam,
   '/hr/employees': HrTeam, // the old Manage employees page now lives in Import team
   '/employee/project': () => <ProjectDetails role="Employee" />,

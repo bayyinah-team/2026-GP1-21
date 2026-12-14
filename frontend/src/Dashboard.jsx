@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { apiRequest, displayName, getLogin, responseData } from './api.js';
+import { TodayAttendanceCard } from './Attendance.jsx';
 import {
   Shell,
   Banner,
@@ -365,6 +366,7 @@ function OverviewContent({ role }) {
 function WorkspaceOverview({ role }) {
   return (
     <Shell role={role} title="Overview">
+      {role === 'Employee' && <TodayAttendanceCard />}
       <OverviewContent role={role} />
     </Shell>
   );

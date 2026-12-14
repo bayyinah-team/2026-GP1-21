@@ -1,0 +1,27 @@
+/* ==================== Attendance ==================== */
+
+.at-badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px; border-radius: 999px; font-size: 12.5px; font-weight: 600; white-space: nowrap; background: var(--bg); color: var(--muted); }
+.at-badge .ws-dot { background: currentColor; }
+.at-ok { background: var(--ok-bg); color: var(--ok-ink); }
+.at-warn { background: var(--warn-bg); color: var(--warn-ink); }
+.at-bad { background: var(--bad-bg); color: var(--bad-ink); }
+.at-info { background: var(--info-bg); color: var(--info-ink); }
+.at-muted { background: #EEEDF1; color: #6B6478; }
+
+.at-today { padding: 16px 18px; margin-bottom: 16px; }
+.at-today-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; color: var(--ws-text); }
+.at-today-head h3 { font-size: 15px; font-weight: 700; margin: 0; }
+.at-today-head .ws-hint { margin-left: auto; }
+.at-today-body { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.at-today-main { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0; font-size: 16px; font-weight: 600; color: var(--ws-text); }
+
+.at-nav { display: inline-flex; align-items: center; gap: 8px; }
+.at-nav-error { color: var(--bad-ink); font-size: 12px; max-width: 220px; }
+
+.at-toolbar { align-items: flex-end; gap: 12px; margin-bottom: 14px; }
+.at-toolbar .ws-field { min-width: 170px; }
+.at-search { min-width: 220px; }
+.at-note { display: block; margin-top: 4px; font-size: 12px; color: var(--bad-ink); }
+.at-warning { display: inline-flex; margin-left: 6px; color: var(--o-700, #B8530A); vertical-align: middle; cursor: help; }
+.at-search .ws-search { min-height: 42px; }
+.at-nav .ws-btn-primary { background: var(--ws-orange); border-color: var(--ws-orange); color: #fff; }

@@ -34,6 +34,7 @@ INSTALLED_APPS = [
     'goals',
     'recommendations',
     'burnout',
+    'attendance',
 ]
 
 MIDDLEWARE = [

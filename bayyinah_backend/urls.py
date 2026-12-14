@@ -22,4 +22,5 @@ urlpatterns = [
     path('api/goals/', include('goals.urls')),
     path('api/recommendations/', include('recommendations.urls')),
     path('api/burnout/', include('burnout.urls')),
+    path('api/attendance/', include('attendance.urls')),
 ]

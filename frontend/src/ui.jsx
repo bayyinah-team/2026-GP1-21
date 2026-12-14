@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { apiRequest, displayName, responseData, clearLogin, getLogin } from './api.js';
+import { recordAttendance, useAttendanceToday } from './attendanceToday.js';
 
 // ==================== taskUi ====================
 
@@ -1340,12 +1341,14 @@ const LINKS = {
     ['/employee/tasks', 'My tasks', 'tasks'],
     ['/employee/performance', 'Performance', 'flag'],
     ['/employee/wellbeing', 'Well-being', 'heart'],
+    ['/employee/attendance', 'My Attendance', 'clock'],
   ],
   HR: [
     ['/dashboard/hr', 'Overview', 'layout'],
     ['/hr/team', 'Employees', 'users'],
     ['/hr/burnout', 'Burnout survey', 'pulse'],
     ['/hr/performance', 'Performance', 'flag'],
+    ['/hr/attendance', 'Attendance', 'clock'],
   ],
 };
 
@@ -1400,6 +1403,29 @@ export function HeaderActions({ children }) {
     setTarget(document.getElementById('ws-header-actions'));
   }, []);
   return target ? createPortal(children, target) : null;
+}
+
+// Small Check in / Check out button in the top bar of every employee page.
+// It shares its state with the "Today's attendance" card on the home page and
+// is hidden when there is nothing to do (checked out, on leave or weekend).
+function AttendanceNavButton() {
+  const { data, error, busy } = useAttendanceToday();
+  if (!data || !(data.can_check_in || data.can_check_out)) return null;
+  const checkIn = data.can_check_in;
+  return (
+    <span className="at-nav">
+      <button
+        type="button"
+        className={`ws-btn ws-btn-sm ${checkIn ? 'ws-btn-primary' : 'ws-btn-secondary'}`}
+        disabled={busy}
+        onClick={() => recordAttendance(checkIn ? 'check-in' : 'check-out')}
+      >
+        <Icon name={checkIn ? 'check' : 'logout'} size={14} />
+        {checkIn ? 'Check in' : 'Check out'}
+      </button>
+      {error && <span className="at-nav-error" role="alert">{error}</span>}
+    </span>
+  );
 }
 
 // Page layout shared by the manager and employee workspace screens.
@@ -1498,6 +1524,7 @@ export function Shell({ role, title, subtitle, breadcrumbs = [], children }) {
             {subtitle && <p className="ws-subtitle">{subtitle}</p>}
           </div>
           <div className="ws-head-side">
+            {role === 'Employee' && <AttendanceNavButton />}
             <span className="ws-head-chip"><Icon name="calendar" size={14} />{TODAY}</span>
             <span className="ws-head-chip ws-head-role">{roleName}</span>
             <a className="ws-head-profile" href="/profile" aria-label="My profile" title="My profile">
