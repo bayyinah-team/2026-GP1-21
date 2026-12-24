@@ -88,7 +88,6 @@ def _create_account(
     hire_date,
     department=None,
     gender=None,
-    allowed_absence_days=None,
     job_title=None,
     seniority_level=None,
     manager=None,
@@ -103,7 +102,6 @@ def _create_account(
         org=organization,
         department=department,
         gender=gender,
-        allowed_absence_days=allowed_absence_days,
     )
     # Managers are stored only in the manager table. Employees and HR are
     # stored in the employee table with their system_role.
@@ -185,7 +183,6 @@ def _employee_data(user):
         'invitation_pending': _invitation_pending(user),
         'hire_date': _hire_date_of(user),
         'manager': _manager_of(user),
-        'allowed_absence_days': user.allowed_absence_days,
         'department': {
             'id': user.department or '',
             'name': user.department or '',
@@ -219,10 +216,10 @@ def _clean_gender(value):
     raise serializers.ValidationError('Gender must be Male or Female.')
 
 
-def _missing_role_fields(role, gender, seniority, department, absence_days):
+def _missing_role_fields(role, gender, seniority, department):
     """Fields every new account needs, by role.
     Everyone: gender and seniority level.
-    Employees and managers also: department and allowed absence days.
+    Employees and managers also: department.
     (Employees also need a direct manager; that is checked separately.)"""
     missing = {}
     if not gender:
@@ -232,8 +229,6 @@ def _missing_role_fields(role, gender, seniority, department, absence_days):
     if role != 'HR':
         if not department:
             missing['department'] = 'Enter a department.'
-        if absence_days is None:
-            missing['allowed_absence_days'] = 'Enter the allowed absence days.'
     return missing
 
 
@@ -258,7 +253,6 @@ def _normalize_csv_header(header):
         'hiredate': 'hire_date',
         'role_name': 'role',
         'system_role': 'role',
-        'absence_days': 'allowed_absence_days',
         'password_hash': 'password',
         'passwordhash': 'password',
     }
@@ -507,7 +501,6 @@ class CSVEmployeeImportView(APIView):
             'department',
             'gender',
             'hire_date',
-            'allowed_absence_days',
         }
         if set(headers) - supported:
             return Response(
@@ -591,11 +584,6 @@ class CSVEmployeeImportView(APIView):
                 date = serializers.DateField().run_validation(
                     row.get('hire_date', ''),
                 )
-                absence_days = row.get('allowed_absence_days') or None
-                if absence_days is not None:
-                    absence_days = serializers.IntegerField(min_value=0).run_validation(
-                        absence_days,
-                    )
                 if len(row.get('department', '')) > 255:
                     raise serializers.ValidationError(
                         'Department must be 255 characters or fewer.'
@@ -605,7 +593,6 @@ class CSVEmployeeImportView(APIView):
                     gender,
                     seniority,
                     row.get('department'),
-                    absence_days,
                 )
                 if role == 'Employee' and not row.get('manager_email'):
                     missing['manager_email'] = (
@@ -625,7 +612,6 @@ class CSVEmployeeImportView(APIView):
                     'department': row.get('department') or None,
                     'gender': gender,
                     'hire_date': date,
-                    'allowed_absence_days': absence_days,
                 })
                 seen_emails.add(email.casefold())
             except serializers.ValidationError as error:
@@ -659,7 +645,6 @@ class CSVEmployeeImportView(APIView):
                         department=row['department'],
                         gender=row['gender'],
                         hire_date=row['hire_date'],
-                        allowed_absence_days=row['allowed_absence_days'],
                     )
                 created_ids.append(user.pk)
                 department_name = row['department'] or 'Unassigned'
@@ -880,19 +865,6 @@ class TeamInviteView(APIView):
                 {'gender': error.detail[0]},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        absence_days = request.data.get('allowed_absence_days')
-        if absence_days in (None, ''):
-            absence_days = None
-        else:
-            try:
-                absence_days = serializers.IntegerField(min_value=0).run_validation(
-                    absence_days,
-                )
-            except serializers.ValidationError as error:
-                return Response(
-                    {'allowed_absence_days': error.detail[0]},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
         department = str(request.data.get('department', '')).strip() or None
         if department and len(department) > 255:
             return Response(
@@ -927,7 +899,7 @@ class TeamInviteView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        missing = _missing_role_fields(role, gender, seniority, department, absence_days)
+        missing = _missing_role_fields(role, gender, seniority, department)
         if missing:
             return Response(missing, status=status.HTTP_400_BAD_REQUEST)
 
@@ -943,7 +915,6 @@ class TeamInviteView(APIView):
                     hire_date=hire_date,
                     department=department,
                     gender=gender,
-                    allowed_absence_days=absence_days,
                     job_title=job_title,
                     seniority_level=seniority,
                     manager=manager,
@@ -1036,11 +1007,6 @@ class EmployeeDetailView(APIView):
                 allow_blank=True,
                 allow_null=True,
             ),
-            'allowed_absence_days': serializers.IntegerField(
-                min_value=0,
-                required=False,
-                allow_null=True,
-            ),
             'department': serializers.CharField(
                 max_length=255,
                 required=False,
@@ -1112,12 +1078,6 @@ class EmployeeDetailView(APIView):
             data['department'] = (data['department'] or '').strip() or None
             if data['department'] is None and user.role != 'HR':
                 problems['department'] = 'Enter a department.'
-        if (
-            'allowed_absence_days' in data
-            and data['allowed_absence_days'] is None
-            and user.role != 'HR'
-        ):
-            problems['allowed_absence_days'] = 'Enter the allowed absence days.'
         if problems:
             return Response(problems, status=status.HTTP_400_BAD_REQUEST)
         for field, value in data.items():

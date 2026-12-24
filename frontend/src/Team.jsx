@@ -33,7 +33,7 @@ const GENDERS = ['Male', 'Female'];
 const SENIORITY_LEVELS = ['Junior', 'Mid', 'Senior', 'Lead', 'Principal', 'Manager'];
 
 const CSV_TEMPLATE = [
-  'email,first_name,last_name,role,job_title,seniority_level,gender,department,hire_date,allowed_absence_days,manager_email',
+  'email,first_name,last_name,role,job_title,seniority_level,gender,department,hire_date,manager_email',
   // Managers come before their employees: an employee's manager_email must already exist.
   'omar@example.com,Omar,Khalid,Manager,Operations Manager,Manager,Male,Operations,2022-03-01,21,',
   'lina@example.com,Lina,Faisal,HR Professional,HR Specialist,Senior,Female,People,2021-06-10,,',
@@ -64,7 +64,6 @@ function PersonForm({ person, departments, managers, onSubmit, onCancel }) {
           seniority_level: person.seniority_level || '',
           gender: person.gender || '',
           hire_date: person.hire_date || '',
-          allowed_absence_days: String(person.allowed_absence_days ?? ''),
           department: person.department.name || '',
           manager_id: person.manager ? String(person.manager.id) : '',
         }
@@ -77,7 +76,6 @@ function PersonForm({ person, departments, managers, onSubmit, onCancel }) {
           seniority_level: '',
           gender: '',
           hire_date: '',
-          allowed_absence_days: '',
           department: '',
           manager_id: '',
         },
@@ -100,7 +98,6 @@ function PersonForm({ person, departments, managers, onSubmit, onCancel }) {
         seniority_level: form.seniority_level,
         gender: form.gender,
         hire_date: form.hire_date,
-        allowed_absence_days: form.allowed_absence_days === '' ? null : Number(form.allowed_absence_days),
         department: form.department.trim(),
       };
       if (form.role === 'Employee') shared.manager_id = Number(form.manager_id);
@@ -176,12 +173,6 @@ function PersonForm({ person, departments, managers, onSubmit, onCancel }) {
       </div>
 
       <div className="ws-form-grid">
-        <label className="ws-field">
-          <span className="ws-label">
-            Allowed absence days (per year) {!needsDepartment && <span className="ws-optional">(optional for HR)</span>}
-          </span>
-          <input className="ws-input" type="number" min="0" max="366" step="1" value={form.allowed_absence_days} required={needsDepartment} onChange={(e) => setField('allowed_absence_days', e.target.value)} />
-        </label>
         <label className="ws-field">
           <span className="ws-label">
             Department {!needsDepartment && <span className="ws-optional">(optional for HR)</span>}
@@ -313,8 +304,7 @@ function CsvImport({ onImported, success, failure }) {
           <p>
             Every row needs: email, first_name, last_name, role (Employee, Manager or HR Professional),
             job_title (free text, for example Senior Network Engineer), seniority_level (Junior, Mid, Senior, Lead, Principal
-            or Manager), gender (Male or Female) and hire_date (YYYY-MM-DD). Employees and managers also need department and
-            allowed_absence_days. Employees also need manager_email, the email of their direct manager (list the manager on an earlier row, or use a manager who already exists). Review the summary, then send the invitations.
+            or Manager), gender (Male or Female) and hire_date (YYYY-MM-DD). Employees and managers also need department. Employees also need manager_email, the email of their direct manager (list the manager on an earlier row, or use a manager who already exists). Review the summary, then send the invitations.
           </p>
         </div>
         <button type="button" className="ws-btn ws-btn-secondary ws-btn-sm" onClick={downloadTemplate}>
@@ -412,7 +402,7 @@ function PeopleTable({ list, onEdit, onInvite }) {
       <table className="ws-table hr-people">
         <thead>
           <tr>
-            <th>Name</th><th>Role</th><th>Job title</th><th>Manager</th><th>Gender</th><th>Department</th><th>Hired</th><th>Leave days</th><th>Status</th><th aria-label="Actions" />
+            <th>Name</th><th>Role</th><th>Job title</th><th>Manager</th><th>Gender</th><th>Department</th><th>Hired</th><th>Status</th><th aria-label="Actions" />
           </tr>
         </thead>
         <tbody>
@@ -433,7 +423,6 @@ function PeopleTable({ list, onEdit, onInvite }) {
               <td>{person.gender || '—'}</td>
               <td>{person.department.name || '—'}</td>
               <td>{formatDate(person.hire_date)}</td>
-              <td>{person.allowed_absence_days}</td>
               <td>
                 <span className={`ws-pill ${person.invitation_pending ? 'ws-pill-warn' : 'ws-pill-ok'}`}>
                   {person.invitation_pending ? 'Invite pending' : 'Active'}

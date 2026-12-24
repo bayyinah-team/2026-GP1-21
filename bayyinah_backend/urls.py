@@ -23,4 +23,5 @@ urlpatterns = [
     path('api/recommendations/', include('recommendations.urls')),
     path('api/burnout/', include('burnout.urls')),
     path('api/attendance/', include('attendance.urls')),
+    path('api/leave/', include('leave.urls')),
 ]

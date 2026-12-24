@@ -474,8 +474,8 @@ class AccountApiTests(SimpleTestCase):
         upload = SimpleUploadedFile(
             'employees.csv',
             (
-                b'email,first_name,last_name,role,job_title,seniority_level,gender,department,hire_date,allowed_absence_days,manager_email\n'
-                b'person@example.com,Person,One,Employee,Software Engineer,Mid,female,People,2024-01-15,21,boss@example.com\n'
+                b'email,first_name,last_name,role,job_title,seniority_level,gender,department,hire_date,manager_email\n'
+                b'person@example.com,Person,One,Employee,Software Engineer,Mid,female,People,2024-01-15,boss@example.com\n'
             ),
             content_type='text/csv',
         )
@@ -503,7 +503,6 @@ class AccountApiTests(SimpleTestCase):
         self.assertEqual(response.data['summary']['departments'][0]['name'], 'People')
         self.assertEqual(create_account.call_args.kwargs['gender'], 'Female')
         self.assertEqual(create_account.call_args.kwargs['seniority_level'], 'Mid')
-        self.assertEqual(create_account.call_args.kwargs['allowed_absence_days'], 21)
         self.assertIs(create_account.call_args.kwargs['manager'], boss)
         self.assertEqual(create_account.call_args.kwargs['first_name'], 'Person')
         self.assertEqual(create_account.call_args.kwargs['last_name'], 'One')
@@ -614,7 +613,6 @@ class AccountApiTests(SimpleTestCase):
                 'manager_id': 7,
                 'hire_date': '2024-01-15',
                 'gender': 'Female',
-                'allowed_absence_days': 21,
                 'seniority_level': 'Mid',
                 'department': 'Engineering',
             },
@@ -649,7 +647,6 @@ class AccountApiTests(SimpleTestCase):
         )
         self.assertIs(create_account.call_args.kwargs['manager'], boss)
         self.assertEqual(create_account.call_args.kwargs['gender'], 'Female')
-        self.assertEqual(create_account.call_args.kwargs['allowed_absence_days'], 21)
 
     def test_team_invite_requires_a_manager_for_employees(self):
         request = self.factory.post(
@@ -706,7 +703,7 @@ class AccountApiTests(SimpleTestCase):
         self.assertEqual(response.status_code, 201)
         self.assertEqual(create_account.call_args.kwargs['role'], 'HR')
 
-    def test_team_invite_manager_needs_department_and_absence_days(self):
+    def test_team_invite_manager_needs_department(self):
         request = self.factory.post(
             '/api/accounts/team-invite/',
             {
@@ -727,7 +724,6 @@ class AccountApiTests(SimpleTestCase):
             response = TeamInviteView.as_view()(request)
         self.assertEqual(response.status_code, 400)
         self.assertIn('department', response.data)
-        self.assertIn('allowed_absence_days', response.data)
 
     def test_team_invite_requires_gender_and_seniority_for_hr(self):
         request = self.factory.post(
@@ -750,14 +746,13 @@ class AccountApiTests(SimpleTestCase):
         self.assertIn('gender', response.data)
         self.assertIn('seniority_level', response.data)
         self.assertNotIn('department', response.data)
-        self.assertNotIn('allowed_absence_days', response.data)
 
     def test_csv_import_employee_row_needs_manager_email(self):
         upload = SimpleUploadedFile(
             'employees.csv',
             (
-                b'email,first_name,last_name,role,job_title,seniority_level,gender,department,hire_date,allowed_absence_days\n'
-                b'person@example.com,Person,One,Employee,Software Engineer,Mid,Female,People,2024-01-15,21\n'
+                b'email,first_name,last_name,role,job_title,seniority_level,gender,department,hire_date\n'
+                b'person@example.com,Person,One,Employee,Software Engineer,Mid,Female,People,2024-01-15\n'
             ),
             content_type='text/csv',
         )
@@ -878,7 +873,6 @@ class AccountApiTests(SimpleTestCase):
             seniority_level=None,
             gender='',
             employee_record=employee_record,
-            allowed_absence_days=0,
             department=None,
             save=MagicMock(),
             get_role_display=lambda: 'Employee',
@@ -904,7 +898,7 @@ class AccountApiTests(SimpleTestCase):
         user = SimpleNamespace(
             pk=33, email='person@example.com', first_name='Person', last_name='One',
             role='Employee', job_title='Analyst', seniority_level=None, gender='', employee_record=employee_record,
-            allowed_absence_days=0, department=None, save=MagicMock(),
+            department=None, save=MagicMock(),
             get_role_display=lambda: 'Employee',
         )
         with (
@@ -923,7 +917,7 @@ class AccountApiTests(SimpleTestCase):
             pk=33, email='person@example.com', first_name='Person', last_name='One',
             role=role, job_title='Analyst', seniority_level='Mid', gender='Female',
             employee_record=SimpleNamespace(hire_date=None, manager=None, save=MagicMock()),
-            allowed_absence_days=21, department='IT', save=MagicMock(),
+            department='IT', save=MagicMock(),
             get_role_display=lambda: role,
         )
         fields.update(values)
@@ -939,21 +933,23 @@ class AccountApiTests(SimpleTestCase):
         for role in ('Employee', 'Manager'):
             user = self.person(role)
             response = self.patch_person(user, {
-                'department': '', 'allowed_absence_days': None,
+                'department': '',
                 'seniority_level': '', 'gender': '',
             })
             self.assertEqual(response.status_code, 400, role)
-            for field in ('department', 'allowed_absence_days', 'seniority_level', 'gender'):
+            for field in ('department', 'seniority_level', 'gender'):
                 self.assertIn(field, response.data)
             user.save.assert_not_called()
 
-    def test_edit_lets_hr_leave_department_and_absence_days_empty(self):
+    def test_edit_lets_hr_leave_department_empty(self):
         user = self.person('HR')
-        response = self.patch_person(user, {'department': '', 'allowed_absence_days': None})
+        response = self.patch_person(user, {'department': ''})
         self.assertEqual(response.status_code, 200)
         self.assertIsNone(user.department)
-        self.assertIsNone(user.allowed_absence_days)
-        self.assertIsNone(response.data['allowed_absence_days'])  # empty, not 0
+
+    def test_allowed_absence_days_is_no_longer_accepted(self):
+        response = self.patch_person(self.person('Employee'), {'allowed_absence_days': 21})
+        self.assertEqual(response.status_code, 400)
 
     def test_edit_accepts_only_male_or_female(self):
         self.assertEqual(self.patch_person(self.person('Employee'), {'gender': 'x'}).status_code, 400)

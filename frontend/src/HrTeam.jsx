@@ -20,7 +20,7 @@ const ROLES = ['HR Professional', 'Employee', 'Manager'];
 const GENDERS = ['Male', 'Female'];
 
 const CSV_TEMPLATE = [
-  'email,first_name,last_name,role,job_title,gender,department,hire_date,allowed_absence_days,manager_email',
+  'email,first_name,last_name,role,job_title,gender,department,hire_date,manager_email',
   'sara@example.com,Sara,Alharbi,Employee,Software Engineer,Female,Engineering,2024-01-15,21,omar@example.com',
   'omar@example.com,Omar,Khalid,Manager,Operations Manager,Male,Operations,2022-03-01,21,',
   'lina@example.com,Lina,Faisal,HR Professional,HR Specialist,Female,People,2021-06-10,21,',
@@ -49,7 +49,6 @@ function PersonForm({ person, departments, managers, onSubmit, onCancel }) {
           job_title: person.job_title || '',
           gender: person.gender || '',
           hire_date: person.hire_date || '',
-          allowed_absence_days: String(person.allowed_absence_days ?? ''),
           department: person.department.name || '',
           manager_id: person.manager ? String(person.manager.id) : '',
         }
@@ -61,7 +60,6 @@ function PersonForm({ person, departments, managers, onSubmit, onCancel }) {
           job_title: '',
           gender: '',
           hire_date: '',
-          allowed_absence_days: '',
           department: '',
           manager_id: '',
         },
@@ -83,7 +81,6 @@ function PersonForm({ person, departments, managers, onSubmit, onCancel }) {
         job_title: form.job_title.trim(),
         gender: form.gender,
         hire_date: form.hire_date,
-        allowed_absence_days: Number(form.allowed_absence_days),
         department: form.department.trim(),
       };
       if (form.role === 'Employee') shared.manager_id = Number(form.manager_id);
@@ -152,10 +149,6 @@ function PersonForm({ person, departments, managers, onSubmit, onCancel }) {
       </div>
 
       <div className="ws-form-grid">
-        <label className="ws-field">
-          <span className="ws-label">Allowed absence days (per year)</span>
-          <input className="ws-input" type="number" min="0" max="366" step="1" value={form.allowed_absence_days} required onChange={(e) => setField('allowed_absence_days', e.target.value)} />
-        </label>
         <label className="ws-field">
           <span className="ws-label">
             Department {!needsDepartment && <span className="ws-optional">(optional for HR)</span>}
@@ -262,7 +255,7 @@ function CsvImport({ onImported, success, failure }) {
           <h3>Import your team from a CSV file</h3>
           <p>
             Every row needs: email, first_name, last_name, role (Employee, Manager or HR Professional),
-            gender (Male or Female), hire_date (YYYY-MM-DD) and allowed_absence_days. job_title (free text, for example
+            gender (Male or Female), and hire_date (YYYY-MM-DD). job_title (free text, for example
             Senior Network Engineer). Department is needed
             for employees and managers. Employees should have manager_email, the email of their direct manager (list the manager on an earlier row, or use a manager who already exists). Review the summary, then send the invitations.
           </p>
@@ -438,7 +431,7 @@ function TeamContent() {
             <table className="ws-table">
               <thead>
                 <tr>
-                  <th>Name</th><th>Role</th><th>Job title</th><th>Direct manager</th><th>Gender</th><th>Department</th><th>Hired</th><th>Absence days</th><th>Status</th><th aria-label="Actions" />
+                  <th>Name</th><th>Role</th><th>Job title</th><th>Direct manager</th><th>Gender</th><th>Department</th><th>Hired</th><th>Status</th><th aria-label="Actions" />
                 </tr>
               </thead>
               <tbody>
@@ -459,7 +452,6 @@ function TeamContent() {
                     <td>{person.gender || '—'}</td>
                     <td>{person.department.name || '—'}</td>
                     <td>{formatDate(person.hire_date)}</td>
-                    <td>{person.allowed_absence_days}</td>
                     <td>
                       <span className={`ws-pill ${person.invitation_pending ? 'ws-pill-warn' : 'ws-pill-ok'}`}>
                         {person.invitation_pending ? 'Invite pending' : 'Active'}

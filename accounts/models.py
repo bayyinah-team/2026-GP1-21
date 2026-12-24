@@ -3,6 +3,8 @@ from datetime import time
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager
 from django.core.validators import MaxValueValidator
 from django.db import models
+from django.db.models.functions import Lower
+from django.utils import timezone
 
 
 class Organization(models.Model):
@@ -58,7 +60,6 @@ class UserManager(BaseUserManager):
         department=None,
         gender=None,
         job_title=None,
-        allowed_absence_days=None,
         seniority_level=None,
     ):
         if not email:
@@ -81,7 +82,6 @@ class UserManager(BaseUserManager):
             gender=gender,
             job_title=job_title,
             seniority_level=seniority_level,
-            allowed_absence_days=allowed_absence_days,
         )
         if password:
             user.set_password(password)
@@ -117,7 +117,6 @@ class User(AbstractBaseUser):
         blank=True,
         null=True,
     )
-    allowed_absence_days = models.IntegerField(blank=True, null=True)
     department = models.CharField(max_length=255, blank=True, null=True)
     # When the last invitation email was sent (null = never). A CSV import can
     # only be cancelled while none of its people has been invited.
@@ -345,21 +344,54 @@ class AttendanceRecord(models.Model):
 
 
 class LeaveType(models.Model):
+    """A kind of leave that HR offers in its organization, with a yearly limit
+    in working days. The annual leave type is created by the system: its limit
+    is not stored but calculated from the employee's hire date (Saudi Labor
+    Law, art. 109), so limit_days is empty for it."""
+
     leave_type_id = models.AutoField(primary_key=True)
     name = models.CharField(max_length=255)
     limit_days = models.IntegerField(blank=True, null=True)
+    is_annual = models.BooleanField(default=False)
+    org = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        db_column='org_id',
+        related_name='leave_types',
+    )
 
     class Meta:
         db_table = 'leavetype'
+        constraints = [
+            models.UniqueConstraint(
+                Lower('name'), 'org', name='leavetype_unique_name_per_org',
+            ),
+            models.UniqueConstraint(
+                fields=['org'], condition=models.Q(is_annual=True),
+                name='leavetype_one_annual_per_org',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(limit_days__gte=0) | models.Q(limit_days__isnull=True),
+                name='leavetype_limit_days_not_negative',
+            ),
+        ]
+
+    def __str__(self):
+        return self.name
 
 
 class LeaveRequest(models.Model):
+    PENDING = 'Pending'
+    APPROVED = 'Approved'
+    REJECTED = 'Rejected'
+    STATUSES = [(PENDING, PENDING), (APPROVED, APPROVED), (REJECTED, REJECTED)]
+
     request_id = models.AutoField(primary_key=True)
-    start_date = models.DateField(blank=True, null=True)
-    end_date = models.DateField(blank=True, null=True)
+    start_date = models.DateField()
+    end_date = models.DateField()
     note = models.TextField(blank=True, null=True)
-    status = models.CharField(max_length=50, blank=True, null=True)
-    submitted_at = models.DateTimeField(blank=True, null=True)
+    status = models.CharField(max_length=50, choices=STATUSES, default=PENDING)
+    submitted_at = models.DateTimeField(default=timezone.now)
     employee = models.ForeignKey(
         Employee,
         on_delete=models.PROTECT,
@@ -375,6 +407,12 @@ class LeaveRequest(models.Model):
 
     class Meta:
         db_table = 'leaverequest'
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(end_date__gte=models.F('start_date')),
+                name='leaverequest_end_not_before_start',
+            ),
+        ]
 
 
 class MeetingSchedule(models.Model):

@@ -1335,6 +1335,7 @@ const LINKS = {
     ['/manager/team', 'My team', 'users'],
     ['/manager/burnout', 'Burnout risk', 'pulse'],
     ['/manager/goals', 'Performance', 'flag'],
+    ['/manager/leave', 'Leave requests', 'calendar'],
   ],
   Employee: [
     ['/dashboard/employee', 'Overview', 'layout'],
@@ -1342,6 +1343,7 @@ const LINKS = {
     ['/employee/performance', 'Performance', 'flag'],
     ['/employee/wellbeing', 'Well-being', 'heart'],
     ['/employee/attendance', 'My Attendance', 'clock'],
+    ['/employee/leave', 'My Leave', 'calendar'],
   ],
   HR: [
     ['/dashboard/hr', 'Overview', 'layout'],
@@ -1349,6 +1351,7 @@ const LINKS = {
     ['/hr/burnout', 'Burnout survey', 'pulse'],
     ['/hr/performance', 'Performance', 'flag'],
     ['/hr/attendance', 'Attendance', 'clock'],
+    ['/hr/leave-types', 'Leave types', 'calendar'],
   ],
 };
 

@@ -158,7 +158,7 @@ class Command(BaseCommand):
         address = email if '@' in email else f'{email}@demo.test'
         return User.objects.create_user(
             email=address, password=PASSWORD, org=self.org, first_name=first, last_name=last,
-            department=department, job_title=title, gender=gender, allowed_absence_days=21,
+            department=department, job_title=title, gender=gender,
         )
 
     def skill(self, name):

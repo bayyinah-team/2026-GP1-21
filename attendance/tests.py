@@ -90,7 +90,7 @@ class AttendanceApiTests(APITestCase):
         cls.outsider = make_employee(cls.other_org, 'out@other.test')
         cls.other_hr = make_employee(cls.other_org, 'hr@other.test', role='HR').user
 
-        cls.annual = LeaveType.objects.create(name='Annual')
+        cls.annual = LeaveType.objects.create(name='Annual', org=cls.org)
 
     def as_user(self, user):
         self.client.force_authenticate(user)

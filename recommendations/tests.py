@@ -159,7 +159,7 @@ class RecommendApiTests(APITestCase):
             done = task(cls.huda, 2, status='completed', start=date(2026, 9, 1), end=date(2026, 9, 2))
             TaskSkill.objects.create(task=done, skill=cls.python)
 
-        annual = LeaveType.objects.create(name='Annual')
+        annual = LeaveType.objects.create(name='Annual', org=org)
         LeaveRequest.objects.create(employee=cls.reem, leave_type=annual, status='Approved',
                                     start_date=date(2026, 10, 30), end_date=date(2026, 11, 5))
         LeaveRequest.objects.create(employee=cls.sara, leave_type=annual, status='Pending',

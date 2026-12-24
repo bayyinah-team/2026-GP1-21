@@ -25,3 +25,14 @@
 .at-warning { display: inline-flex; margin-left: 6px; color: var(--o-700, #B8530A); vertical-align: middle; cursor: help; }
 .at-search .ws-search { min-height: 42px; }
 .at-nav .ws-btn-primary { background: var(--ws-orange); border-color: var(--ws-orange); color: #fff; }
+
+/* ==================== Leave ==================== */
+
+.lv-field-error { display: block; margin-top: 4px; font-size: 12px; color: var(--bad-ink); }
+.lv-basis { margin: -4px 0 14px; }
+.lv-sub { display: block; font-weight: 400; }
+.lv-details { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 14px; font-size: 14px; }
+.lv-details dt { color: var(--ws-subtle, #6B6478); }
+.lv-details dd { margin: 0; color: var(--ws-text); }
+.lv-heading { font-size: 14px; font-weight: 700; margin: 6px 0 8px; }
+.lv-list { margin: 0 0 14px; padding-left: 18px; font-size: 14px; display: grid; gap: 6px; }
