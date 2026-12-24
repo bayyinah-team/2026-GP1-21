@@ -345,13 +345,16 @@ class AttendanceRecord(models.Model):
 
 class LeaveType(models.Model):
     """A kind of leave that HR offers in its organization, with a yearly limit
-    in working days. The annual leave type is created by the system: its limit
-    is not stored but calculated from the employee's hire date (Saudi Labor
-    Law, art. 109), so limit_days is empty for it."""
+    in working days. The annual leave type is created by the system: the
+    employee's limit depends on the hire date (Saudi Labor Law, art. 109):
+    limit_days before five full years of service and
+    limit_days_after_five_years from then on. HR may raise both, but not
+    below the legal minimums of 21 and 30 days."""
 
     leave_type_id = models.AutoField(primary_key=True)
     name = models.CharField(max_length=255)
     limit_days = models.IntegerField(blank=True, null=True)
+    limit_days_after_five_years = models.IntegerField(blank=True, null=True)
     is_annual = models.BooleanField(default=False)
     org = models.ForeignKey(
         Organization,
@@ -373,6 +376,16 @@ class LeaveType(models.Model):
             models.CheckConstraint(
                 condition=models.Q(limit_days__gte=0) | models.Q(limit_days__isnull=True),
                 name='leavetype_limit_days_not_negative',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(is_annual=False) | (
+                    models.Q(limit_days__gte=21) & models.Q(limit_days_after_five_years__gte=30)
+                ),
+                name='leavetype_annual_not_below_labor_law',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(is_annual=True) | models.Q(limit_days_after_five_years__isnull=True),
+                name='leavetype_after_five_years_only_for_annual',
             ),
         ]
 

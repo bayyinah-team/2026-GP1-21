@@ -94,13 +94,14 @@ class LeaveApiTests(APITestCase):
 
     # ----- leave types (backlog 59) -----
 
-    def test_every_organization_gets_an_annual_leave_type_without_a_stored_limit(self, _today):
+    def test_every_organization_gets_an_annual_leave_type_with_the_legal_minimums(self, _today):
         self.as_user(self.sara.user)
         response = self.client.get(reverse('leave-types'))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data[0]['name'], 'Annual leave')
         self.assertTrue(response.data[0]['is_annual'])
-        self.assertIsNone(response.data[0]['limit_days'])
+        self.assertEqual(response.data[0]['limit_days'], 21)
+        self.assertEqual(response.data[0]['limit_days_after_five_years'], 30)
         self.assertEqual(LeaveType.objects.filter(org=self.org, is_annual=True).count(), 1)
 
     def test_hr_adds_a_leave_type_with_a_yearly_limit(self, _today):
@@ -132,11 +133,43 @@ class LeaveApiTests(APITestCase):
         response = self.client.post(reverse('leave-types'), {'name': 'Extra', 'limit_days': 99}, format='json')
         self.assertEqual(response.status_code, 403)
 
-    def test_annual_leave_limit_cannot_be_edited(self, _today):
+    def edit_annual(self, body):
         self.as_user(self.hr)
-        response = self.client.patch(reverse('leave-type-detail', args=[self.annual().pk]), {'limit_days': 40}, format='json')
+        return self.client.patch(reverse('leave-type-detail', args=[self.annual().pk]), body, format='json')
+
+    def test_hr_can_raise_annual_leave_and_employees_get_the_new_days(self, _today):
+        response = self.edit_annual({'limit_days': 25, 'limit_days_after_five_years': 35})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual((response.data['limit_days'], response.data['limit_days_after_five_years']), (25, 35))
+        sara = next(b for b in services.balances(self.sara) if b['is_annual'])   # 2 full years
+        huda = next(b for b in services.balances(self.huda) if b['is_annual'])   # 7 full years
+        self.assertEqual((sara['limit_days'], huda['limit_days']), (25, 35))
+
+    def test_annual_leave_cannot_go_below_the_labor_law_minimums(self, _today):
+        response = self.edit_annual({'limit_days': 20, 'limit_days_after_five_years': 29})
         self.assertEqual(response.status_code, 400)
-        self.assertIn('art. 109', response.data['limit_days'])
+        self.assertIn('21', response.data['limit_days'])
+        self.assertIn('30', response.data['limit_days_after_five_years'])
+        annual = self.annual()
+        annual.refresh_from_db()
+        self.assertEqual((annual.limit_days, annual.limit_days_after_five_years), (21, 30))
+
+    def test_annual_leave_after_five_years_cannot_be_less_than_before(self, _today):
+        response = self.edit_annual({'limit_days': 32, 'limit_days_after_five_years': 30})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('limit_days_after_five_years', response.data)
+
+    def test_only_annual_leave_has_a_limit_after_five_years(self, _today):
+        sick = LeaveType.objects.create(org=self.org, name='Sick leave', limit_days=5)
+        self.as_user(self.hr)
+        response = self.client.patch(reverse('leave-type-detail', args=[sick.pk]),
+                                     {'limit_days_after_five_years': 40}, format='json')
+        self.assertEqual(response.status_code, 400)
+
+    def test_entitlement_never_goes_below_the_legal_minimum(self, _ignored=None):
+        hired = date(2020, 3, 10)
+        self.assertEqual(rules.annual_entitlement(hired, date(2024, 1, 1), 10, 10), 21)
+        self.assertEqual(rules.annual_entitlement(hired, date(2026, 1, 1), 10, 10), 30)
 
     def test_hr_cannot_edit_another_organizations_type(self, _today):
         self.as_user(self.other_hr)

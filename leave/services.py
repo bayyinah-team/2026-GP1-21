@@ -23,20 +23,27 @@ class LeaveError(Exception):
 # ---------- Leave types ----------
 
 def annual_leave_type(org):
-    """The organization's annual leave type, created the first time it is needed."""
+    """The organization's annual leave type, created the first time it is
+    needed with the legal minimums (21 days, 30 after five years)."""
     leave_type = LeaveType.objects.filter(org=org, is_annual=True).first()
     if leave_type:
         return leave_type
+    legal = {
+        'limit_days': rules.ANNUAL_DAYS,
+        'limit_days_after_five_years': rules.ANNUAL_DAYS_AFTER_FIVE_YEARS,
+    }
     try:
         with transaction.atomic():
-            return LeaveType.objects.create(org=org, is_annual=True, name=ANNUAL_LEAVE_NAME, limit_days=None)
+            return LeaveType.objects.create(org=org, is_annual=True, name=ANNUAL_LEAVE_NAME, **legal)
     except IntegrityError:   # created by another request, or HR already used the name
         leave_type = LeaveType.objects.filter(org=org, is_annual=True).first()
         if leave_type:
             return leave_type
         existing = LeaveType.objects.get(org=org, name__iexact=ANNUAL_LEAVE_NAME)
-        existing.is_annual, existing.limit_days = True, None
-        existing.save(update_fields=['is_annual', 'limit_days'])
+        existing.is_annual = True
+        existing.limit_days = max(existing.limit_days or 0, rules.ANNUAL_DAYS)
+        existing.limit_days_after_five_years = max(existing.limit_days, rules.ANNUAL_DAYS_AFTER_FIVE_YEARS)
+        existing.save(update_fields=['is_annual', 'limit_days', 'limit_days_after_five_years'])
         return existing
 
 
@@ -50,13 +57,42 @@ def type_json(leave_type):
         'id': leave_type.pk,
         'name': leave_type.name,
         'limit_days': leave_type.limit_days,
+        'limit_days_after_five_years': leave_type.limit_days_after_five_years,
         'is_annual': leave_type.is_annual,
     }
 
 
-def clean_type_fields(org, name, limit_days, leave_type=None):
-    """Backlog 59: a name that is not empty and not used in the organization,
-    and a yearly limit of 0 days or more."""
+def _whole_days(value, field, label, minimum, errors):
+    """value as a number of days from minimum to 366, or None with the
+    reason in errors[field]."""
+    if value in (None, ''):
+        errors[field] = f'Enter the {label}.'
+        return None
+    try:
+        days = int(value)
+        if str(days) != str(value).strip() and days != value:
+            raise ValueError
+    except (TypeError, ValueError):
+        errors[field] = f'The {label} must be a whole number of days.'
+        return None
+    if days < minimum:
+        errors[field] = (
+            f'The {label} cannot be less than {minimum} days (Saudi Labor Law, art. 109).'
+            if minimum else f'The {label} cannot be negative.'
+        )
+        return None
+    if days > 366:
+        errors[field] = f'The {label} cannot be more than 366 days.'
+        return None
+    return days
+
+
+def clean_type_fields(org, name, limit_days, leave_type=None, limit_after=None):
+    """Story 60 (leave types): a name that is not empty and not used in the
+    organization, and a yearly limit of 0 days or more. For annual leave both
+    limits are required and cannot go below the Labor Law minimums (21 days,
+    and 30 days after five years), and the limit after five years cannot be
+    lower than the one before."""
     errors = {}
     name = (name or '').strip()
     if not name:
@@ -69,42 +105,49 @@ def clean_type_fields(org, name, limit_days, leave_type=None):
             same = same.exclude(pk=leave_type.pk)
         if same.exists():
             errors['name'] = 'A leave type with this name already exists.'
-    if leave_type is None or not leave_type.is_annual:
-        if limit_days in (None, ''):
-            errors['limit_days'] = 'Enter the yearly limit in days.'
-        else:
-            try:
-                limit_days = int(limit_days)
-            except (TypeError, ValueError):
-                errors['limit_days'] = 'The yearly limit must be a whole number of days.'
-            else:
-                if limit_days < 0:
-                    errors['limit_days'] = 'The yearly limit cannot be negative.'
-                elif limit_days > 366:
-                    errors['limit_days'] = 'The yearly limit cannot be more than 366 days.'
+    if leave_type is not None and leave_type.is_annual:
+        limit_days = _whole_days(
+            limit_days, 'limit_days', 'annual leave before five years of service', rules.ANNUAL_DAYS, errors,
+        )
+        limit_after = _whole_days(
+            limit_after, 'limit_days_after_five_years', 'annual leave after five years of service',
+            rules.ANNUAL_DAYS_AFTER_FIVE_YEARS, errors,
+        )
+        if limit_days is not None and limit_after is not None and limit_after < limit_days:
+            errors['limit_days_after_five_years'] = (
+                'Annual leave after five years of service cannot be less than before five years.'
+            )
+    else:
+        limit_days = _whole_days(limit_days, 'limit_days', 'yearly limit', 0, errors)
+        limit_after = None
     if errors:
         raise LeaveError(errors)
-    return name, limit_days
+    return name, limit_days, limit_after
 
 
 def create_type(org, name, limit_days):
     annual_leave_type(org)
-    name, limit_days = clean_type_fields(org, name, limit_days)
+    name, limit_days, _ = clean_type_fields(org, name, limit_days)
     return LeaveType.objects.create(org=org, name=name, limit_days=limit_days)
 
 
 def update_type(leave_type, changes):
-    """The annual leave limit comes from the Labor Law, so only its name can
-    change. A new limit applies to requests submitted after the change."""
-    if leave_type.is_annual and changes.get('limit_days') not in (None, ''):
-        raise LeaveError({'limit_days': 'Annual leave is calculated from the hire date (Saudi Labor Law, art. 109) and has no limit to edit.'})
-    name = changes.get('name', leave_type.name)
-    limit = changes.get('limit_days', leave_type.limit_days)
-    name, limit = clean_type_fields(leave_type.org, name, limit, leave_type)
+    """HR edits a leave type. For annual leave HR may raise both limits, never
+    below the Labor Law minimums. A new limit applies to requests submitted
+    after the change."""
+    if not leave_type.is_annual and changes.get('limit_days_after_five_years') not in (None, ''):
+        raise LeaveError({'limit_days_after_five_years': 'Only annual leave has a limit after five years of service.'})
+    name, limit, limit_after = clean_type_fields(
+        leave_type.org,
+        changes.get('name', leave_type.name),
+        changes.get('limit_days', leave_type.limit_days),
+        leave_type,
+        changes.get('limit_days_after_five_years', leave_type.limit_days_after_five_years),
+    )
     leave_type.name = name
-    if not leave_type.is_annual:
-        leave_type.limit_days = limit
-    leave_type.save(update_fields=['name', 'limit_days'])
+    leave_type.limit_days = limit
+    leave_type.limit_days_after_five_years = limit_after
+    leave_type.save(update_fields=['name', 'limit_days', 'limit_days_after_five_years'])
     return leave_type
 
 
@@ -112,7 +155,9 @@ def update_type(leave_type, changes):
 
 def yearly_limit(employee, leave_type, day):
     if leave_type.is_annual:
-        return rules.annual_entitlement(employee.hire_date, day)
+        return rules.annual_entitlement(
+            employee.hire_date, day, leave_type.limit_days, leave_type.limit_days_after_five_years,
+        )
     return leave_type.limit_days
 
 

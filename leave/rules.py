@@ -3,7 +3,8 @@
 Sources (see the report):
 * Annual leave: at least 21 days a year, and at least 30 days once the
   employee has spent five consecutive years with the employer, taken in the
-  year it is due (Saudi Labor Law, art. 109; HRSD, "Annual leave").
+  year it is due (Saudi Labor Law, art. 109; HRSD, "Annual leave"). These
+  are minimums: an organization may give more, never less.
 * Leave days are working days: the Qiwa unified employment contract counts
   annual leave in working days, and MHRSD has interpreted it that way. The
   working week is the same as attendance (Sunday to Thursday).
@@ -45,11 +46,13 @@ def service_year(hire_date, day):
     return start, date.fromordinal(next_start.toordinal() - 1)
 
 
-def annual_entitlement(hire_date, day):
-    """Annual leave days for the service year that contains day."""
+def annual_entitlement(hire_date, day, days=ANNUAL_DAYS, days_after_five_years=ANNUAL_DAYS_AFTER_FIVE_YEARS):
+    """Annual leave days for the service year that contains day. days and
+    days_after_five_years are the organization's figures (never below the
+    legal minimums of 21 and 30)."""
     if completed_years(hire_date, day) >= YEARS_FOR_LONGER_ANNUAL_LEAVE:
-        return ANNUAL_DAYS_AFTER_FIVE_YEARS
-    return ANNUAL_DAYS
+        return max(days_after_five_years or 0, ANNUAL_DAYS_AFTER_FIVE_YEARS)
+    return max(days or 0, ANNUAL_DAYS)
 
 
 def leave_working_days(start, end):

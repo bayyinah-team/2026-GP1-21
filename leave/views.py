@@ -51,7 +51,8 @@ class LeaveTypesView(APIView):
 
 
 class LeaveTypeDetailView(APIView):
-    """PATCH /api/leave/types/<id>/  {name?, limit_days?}  (HR only)."""
+    """PATCH /api/leave/types/<id>/  {name?, limit_days?, limit_days_after_five_years?}  (HR only).
+    limit_days_after_five_years is only for annual leave."""
 
     permission_classes = [IsHR]
 

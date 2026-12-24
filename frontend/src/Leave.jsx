@@ -11,6 +11,10 @@ import './attendance.css';
 
 const TONES = { Pending: 'info', Approved: 'ok', Rejected: 'bad' };
 
+// Saudi Labor Law, art. 109: the lowest annual leave an organization may give.
+const MIN_ANNUAL = 21;
+const MIN_ANNUAL_AFTER_FIVE = 30;
+
 function LeaveBadge({ status }) {
   return (
     <span className={`at-badge at-${TONES[status] || 'muted'}`}>
@@ -102,7 +106,7 @@ function MyLeaveContent() {
           {annual && (
             <p className="ws-hint lv-basis">
               Annual leave is {annual.limit_days} working days for your service year
-              ({formatDate(annual.year_start)} – {formatDate(annual.year_end)}): 21 days, or 30 days after five years of service.
+              ({formatDate(annual.year_start)} – {formatDate(annual.year_end)}). It is based on your years of service since your hire date.
             </p>
           )}
           {data.requests.length === 0 ? (
@@ -392,7 +396,7 @@ function HRLeaveTypesContent() {
                   <td className="ws-task-title">{item.name}</td>
                   <td>
                     {item.is_annual
-                      ? '21, or 30 after five years of service (Saudi Labor Law, art. 109)'
+                      ? `${item.limit_days}, or ${item.limit_days_after_five_years} after five years of service`
                       : item.limit_days}
                   </td>
                   <td>
@@ -423,6 +427,7 @@ function LeaveTypeForm({ item, onClose, onSaved }) {
   const isNew = item.id === undefined;
   const [name, setName] = useState(item.name || '');
   const [limit, setLimit] = useState(item.limit_days ?? '');
+  const [limitAfter, setLimitAfter] = useState(item.limit_days_after_five_years ?? '');
   const [errors, setErrors] = useState({});
   const [busy, setBusy] = useState(false);
 
@@ -430,14 +435,23 @@ function LeaveTypeForm({ item, onClose, onSaved }) {
     event.preventDefault();
     const problems = {};
     if (!name.trim()) problems.name = 'Enter a leave type name.';
-    if (!item.is_annual) {
-      if (limit === '') problems.limit_days = 'Enter the yearly limit in days.';
-      else if (!Number.isInteger(Number(limit)) || Number(limit) < 0) problems.limit_days = 'The yearly limit cannot be negative.';
+    // Saudi Labor Law, art. 109: at least 21 days, and at least 30 after five years.
+    const minimum = item.is_annual ? MIN_ANNUAL : 0;
+    if (limit === '') problems.limit_days = 'Enter the yearly limit in days.';
+    else if (!Number.isInteger(Number(limit))) problems.limit_days = 'Enter a whole number of days.';
+    else if (Number(limit) < minimum) problems.limit_days = item.is_annual ? `Annual leave cannot be less than ${MIN_ANNUAL} days (Saudi Labor Law, art. 109).` : 'The yearly limit cannot be negative.';
+    if (item.is_annual) {
+      if (limitAfter === '') problems.limit_days_after_five_years = 'Enter the days after five years of service.';
+      else if (!Number.isInteger(Number(limitAfter))) problems.limit_days_after_five_years = 'Enter a whole number of days.';
+      else if (Number(limitAfter) < MIN_ANNUAL_AFTER_FIVE) problems.limit_days_after_five_years = `Annual leave after five years cannot be less than ${MIN_ANNUAL_AFTER_FIVE} days (Saudi Labor Law, art. 109).`;
+      else if (limit !== '' && Number(limitAfter) < Number(limit)) problems.limit_days_after_five_years = 'This cannot be less than the days before five years.';
     }
     setErrors(problems);
     if (Object.keys(problems).length) return;
     setBusy(true);
-    const body = item.is_annual ? { name } : { name, limit_days: Number(limit) };
+    const body = item.is_annual
+      ? { name, limit_days: Number(limit), limit_days_after_five_years: Number(limitAfter) }
+      : { name, limit_days: Number(limit) };
     try {
       await sendJson(isNew ? '/api/leave/types/' : `/api/leave/types/${item.id}/`, isNew ? 'POST' : 'PATCH', body);
       onSaved();
@@ -457,7 +471,21 @@ function LeaveTypeForm({ item, onClose, onSaved }) {
           {errors.name && <span className="lv-field-error">{errors.name}</span>}
         </label>
         {item.is_annual ? (
-          <p className="ws-hint">Annual leave is calculated from each employee&apos;s hire date: 21 working days, or 30 after five years of service (Saudi Labor Law, art. 109).</p>
+          <>
+            <p className="ws-hint">Each employee gets the first figure until five full years of service from their hire date, then the second. The Saudi Labor Law (art. 109) sets at least {MIN_ANNUAL} and {MIN_ANNUAL_AFTER_FIVE} working days; you can give more, not less. New figures apply to requests submitted after the change.</p>
+            <div className="ws-form-grid">
+              <label className="ws-field">
+                <span className="ws-label">Before five years (working days)</span>
+                <input className="ws-input" type="number" min={MIN_ANNUAL} max="366" step="1" value={limit} onChange={(event) => setLimit(event.target.value)} required />
+                {errors.limit_days && <span className="lv-field-error">{errors.limit_days}</span>}
+              </label>
+              <label className="ws-field">
+                <span className="ws-label">After five years (working days)</span>
+                <input className="ws-input" type="number" min={MIN_ANNUAL_AFTER_FIVE} max="366" step="1" value={limitAfter} onChange={(event) => setLimitAfter(event.target.value)} required />
+                {errors.limit_days_after_five_years && <span className="lv-field-error">{errors.limit_days_after_five_years}</span>}
+              </label>
+            </div>
+          </>
         ) : (
           <label className="ws-field">
             <span className="ws-label">Yearly limit (working days)</span>
