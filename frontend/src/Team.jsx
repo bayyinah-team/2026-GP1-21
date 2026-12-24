@@ -35,9 +35,9 @@ const SENIORITY_LEVELS = ['Junior', 'Mid', 'Senior', 'Lead', 'Principal', 'Manag
 const CSV_TEMPLATE = [
   'email,first_name,last_name,role,job_title,seniority_level,gender,department,hire_date,manager_email',
   // Managers come before their employees: an employee's manager_email must already exist.
-  'omar@example.com,Omar,Khalid,Manager,Operations Manager,Manager,Male,Operations,2022-03-01,21,',
-  'lina@example.com,Lina,Faisal,HR Professional,HR Specialist,Senior,Female,People,2021-06-10,,',
-  'sara@example.com,Sara,Alharbi,Employee,Software Engineer,Mid,Female,Engineering,2024-01-15,21,omar@example.com',
+  'omar@example.com,Omar,Khalid,Manager,Operations Manager,Manager,Male,Operations,2022-03-01,',
+  'lina@example.com,Lina,Faisal,HR Professional,HR Specialist,Senior,Female,People,2021-06-10,',
+  'sara@example.com,Sara,Alharbi,Employee,Software Engineer,Mid,Female,Engineering,2024-01-15,omar@example.com',
 ].join('\n');
 
 function downloadTemplate() {
