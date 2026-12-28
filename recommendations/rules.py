@@ -12,9 +12,11 @@ WEEKEND_DAYS = {4, 5}  # Friday, Saturday (Python counts Monday as 0)
 SKILL_LEVELS = {'beginner': 1, 'intermediate': 2, 'advanced': 3, 'expert': 4}
 MAX_LEVEL = 4
 
-# The score of an employee with a high burnout level is multiplied by this.
-# At most 1 x 0.5, so they can never show more than a 50% match.
-HIGH_BURNOUT_MULTIPLIER = 0.5
+# The BAT-12 total score goes from 1 (no symptoms) to 5.
+BAT_MIN, BAT_MAX = 1, 5
+
+# The ranking factors, in the order of the report (section 4.6.2).
+FACTORS = ('availability', 'skill', 'experience', 'similarity')
 
 
 def level_value(text):
@@ -82,47 +84,68 @@ def exclusion_reason(on_leave, gaps, capacity, busy_hours=0, task_hours=None):
     return None
 
 
+def burnout_multiplier(bat_score):
+    """The BAT-12 total score turned around on a 0-1 scale (min-max normalization):
+    1 (no symptoms) -> 1, 3 -> 0.5, 5 -> 0. Used only for a high (red) result."""
+    return (BAT_MAX - float(bat_score)) / (BAT_MAX - BAT_MIN)
+
+
+def factor_scores(has, listed, past_tasks, most_past_tasks, busy_hours, capacity, meaning=None):
+    """{factor: number from 0 to 1}. None = there is no data behind the factor,
+    so "unknown" never counts as 0 or as a perfect 1:
+      availability = 1 - (busy hours / their capacity hours), always known
+                     busy = unfinished tasks + meetings, capacity = working days without leave
+      skill        = the employee's levels in the listed skills (required and optional)
+                     / the highest level. A missing optional skill counts as 0.
+                     Only when the manager listed skills.
+      experience   = their finished tasks with these skills / the most any eligible employee
+                     has. Only when skills are listed and someone has such tasks.
+      similarity   = how similar their past work is to this task (Sentence Transformers),
+                     only when there is text to compare
+    """
+    workload = min(busy_hours / capacity, 1.0) if capacity else 1.0
+    factors = dict.fromkeys(FACTORS)
+    factors['availability'] = 1 - workload
+    if listed:
+        factors['skill'] = sum(has.get(s, 0) for s, _, _ in listed) / (len(listed) * MAX_LEVEL)
+        if most_past_tasks:
+            factors['experience'] = past_tasks / most_past_tasks
+    factors['similarity'] = meaning
+    return factors
+
+
+def combine(factors, weights=None):
+    """Weighted average of the known factors. Without weights all count the same,
+    which is what the recommendation uses."""
+    known = {name: value for name, value in factors.items() if value is not None}
+    weights = weights or dict.fromkeys(known, 1)
+    total = sum(weights[name] for name in known)
+    return sum(value * weights[name] for name, value in known.items()) / total if total else 0.0
+
+
 def score(has, required, optional, past_tasks, most_past_tasks, busy_hours, capacity, meaning=None,
-          high_burnout_on=None, meaning_known=True):
-    """Score between 0 and 1 for an eligible employee, with the reasons behind it.
+          high_burnout=None, meaning_known=True):
+    """Score between 0 and 1 for an eligible employee, with the reasons behind it:
+    the average of the known factors (see factor_scores).
 
-    Every factor is a number from 0 to 1, and the score is their average
-    (all factors count the same). A factor is only counted when there is
-    data behind it, so "unknown" never counts as 0 or as a perfect 1:
-      skill      = the employee's levels in the listed skills (required and optional)
-                   / the highest level. A missing optional skill counts as 0.
-                   Only when the manager listed skills.
-      experience = their finished tasks with these skills / the most anyone in the team has.
-                   Only when skills are listed and someone in the team has such tasks.
-      free time  = 1 - (busy hours / their capacity hours), always counted
-                   busy = unfinished tasks + meetings, capacity = working days without leave
-      meaning    = how similar their past work is to this task (Sentence Transformers),
-                   only when there is text to compare. An employee without past
-                   work gets the average of the others (meaning_known=False), so
-                   everyone is compared on the same factors
+    meaning_known = False: the employee has no past work, and meaning is the
+    average of the others, so everyone is compared on the same factors.
 
-    high_burnout_on = the date of their latest well-being survey when it shows a
-    high burnout level, otherwise None. It is not a fifth factor: it only lowers
-    the average, so nobody gains points from it, and an employee without a
-    survey is not affected.
+    high_burnout = (date, BAT-12 score) of their latest well-being survey when it
+    is in the red zone, otherwise None. It is not a fifth factor: the average is
+    multiplied by burnout_multiplier, so nobody gains points from it, and an
+    employee without a survey is not affected.
     """
     listed = required + optional
-    workload = min(busy_hours / capacity, 1.0) if capacity else 1.0
-
-    factors = [1 - workload]
-    if listed:
-        factors.append(sum(has.get(s, 0) for s, _, _ in listed) / (len(listed) * MAX_LEVEL))
-        if most_past_tasks:
-            factors.append(past_tasks / most_past_tasks)
-    if meaning is not None:
-        factors.append(meaning)
-    total = sum(factors) / len(factors)
+    factors = factor_scores(has, listed, past_tasks, most_past_tasks, busy_hours, capacity, meaning)
+    total = combine(factors)
 
     reasons = []
-    if high_burnout_on is not None:
-        lowered = total * HIGH_BURNOUT_MULTIPLIER
+    if high_burnout is not None:
+        survey_date, bat_score = high_burnout
+        lowered = total * burnout_multiplier(bat_score)
         reasons.append(
-            f'High burnout level in the latest survey ({high_burnout_on}): match lowered from '
+            f'High burnout level in the latest survey ({survey_date}): match lowered from '
             f'{round(total, 2):.0%} to {round(lowered, 2):.0%}. Check in before adding work'
         )
         total = lowered
@@ -133,7 +156,7 @@ def score(has, required, optional, past_tasks, most_past_tasks, busy_hours, capa
         reasons.append('Optional skills: ' + (', '.join(has_optional) if has_optional else 'none'))
     if listed:
         reasons.append(f'{past_tasks} finished task(s) using these skills')
-    reasons.append(f'Workload {workload:.0%}, {max(capacity - busy_hours, 0):g}h available')
+    reasons.append(f"Workload {1 - factors['availability']:.0%}, {max(capacity - busy_hours, 0):g}h available")
     if meaning is not None and not meaning_known:
         reasons.append(f'No past work to compare, so the average of the other candidates was used ({meaning:.0%})')
     elif meaning is not None:

@@ -3,14 +3,17 @@ from rest_framework.views import APIView
 
 from goals.permissions import IsManager
 
-from . import services
+from . import choices, services
 from .serializers import RecommendRequestSerializer
 
 
 class RecommendEmployeesView(APIView):
     """POST: the manager sends the task details and required skills, and gets
     back the eligible team members ranked, plus the excluded ones with reasons.
-    Nothing is saved: the manager still picks the assignee and creates the task."""
+    Nothing is saved here: the manager still picks the assignee and creates the
+    task. The answer holds a signed copy of the ranking (choice_token); the task
+    form sends it back with the new task, and only then the ranking and the
+    manager's choice are saved (see choices.py)."""
 
     permission_classes = [IsManager]
 
@@ -20,7 +23,7 @@ class RecommendEmployeesView(APIView):
         )
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        recommended, excluded = services.recommend(
+        recommended, excluded, ranking = services.recommend(
             manager_user=request.user,
             skills=data['skills'],
             start=data['start_date'],
@@ -32,6 +35,7 @@ class RecommendEmployeesView(APIView):
             'eligible_found': bool(recommended),
             'recommended': recommended,
             'excluded': excluded,
+            'choice_token': choices.make_token(request.user, data, ranking),
         })
 
 

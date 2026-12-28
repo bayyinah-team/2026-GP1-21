@@ -1,7 +1,9 @@
 from datetime import date, time
+from io import StringIO
 from decimal import Decimal
 from unittest.mock import patch
 
+from django.core.management import call_command
 from django.test import SimpleTestCase, override_settings
 from django.urls import reverse
 from rest_framework.test import APIClient, APITestCase
@@ -11,7 +13,8 @@ from accounts.models import (
     Skill, Task, TaskSkill, User,
 )
 
-from . import rules, semantic
+from . import choices, evaluation, rules, semantic
+from .models import RecommendationCandidate
 
 # A Sunday, so the period Sun -> Tue has 3 working days = 24 hours.
 START = date(2026, 11, 1)
@@ -97,13 +100,23 @@ class RulesTests(SimpleTestCase):
         busy, _ = rules.score({1: 3}, required, [], 1, 2, 18, 24)
         self.assertGreater(free, busy)
 
-    def test_high_burnout_halves_the_score_and_says_why(self):
+    def test_burnout_multiplier_is_the_bat_scale_turned_around(self):
+        self.assertEqual([rules.burnout_multiplier(n) for n in (1, 3, 5)], [1, 0.5, 0])
+
+    def test_high_burnout_lowers_the_score_and_says_why(self):
         required = [(1, 'Python', 2)]
         normal, reasons = rules.score({1: 4}, required, [], 5, 5, 0, 24)
-        lowered, more = rules.score({1: 4}, required, [], 5, 5, 0, 24, high_burnout_on='2026-10-01')
-        self.assertEqual((normal, lowered), (1.0, 0.5))
+        high, more = rules.score({1: 4}, required, [], 5, 5, 0, 24, high_burnout=('2026-10-01', 3.0))
+        higher, _ = rules.score({1: 4}, required, [], 5, 5, 0, 24, high_burnout=('2026-10-01', 4.2))
+        self.assertEqual((normal, high, higher), (1.0, 0.5, 0.2))  # a worse result lowers it more
         self.assertIn('from 100% to 50%', more[0])  # shown first
         self.assertEqual(more[1:], reasons)
+
+    def test_weights_skip_unknown_factors(self):
+        factors = {'availability': 1.0, 'skill': 0.5, 'experience': None, 'similarity': None}
+        self.assertEqual(rules.combine(factors), 0.75)
+        self.assertEqual(rules.combine(factors, {'availability': 3, 'skill': 1, 'experience': 9, 'similarity': 9}), 0.875)
+        self.assertEqual(rules.combine({'similarity': None}), 0)
 
 
 class SemanticTests(SimpleTestCase):
@@ -132,8 +145,7 @@ def make_user(org, email, role, department='IT'):
     )
 
 
-@override_settings(ROOT_URLCONF='recommendations.urls')
-class RecommendApiTests(APITestCase):
+class RecommendTeam:
     """manager1's team (IT department): sara, huda, noura, maha, reem.
     manager2's team (Sales department): other."""
 
@@ -195,6 +207,9 @@ class RecommendApiTests(APITestCase):
         body.update(changes)
         return self.client.post(reverse('recommend-employees'), body, format='json')
 
+
+@override_settings(ROOT_URLCONF='recommendations.urls')
+class RecommendApiTests(RecommendTeam, APITestCase):
     def test_manager_gets_eligible_team_members_ranked(self):
         response = self.ask(self.manager1)
         self.assertEqual(response.status_code, 200)
@@ -484,7 +499,7 @@ class RecommendApiTests(APITestCase):
         self.survey(self.huda, '4.20')
         data = self.ask(self.manager1).data
         names = [r['first_name'] for r in data['recommended']]
-        self.assertEqual(names, ['Sara', 'Huda', 'Noura'])
+        self.assertEqual(names, ['Sara', 'Noura', 'Huda'])
         self.assertLessEqual(self.scores(data)['Huda'], 0.5)
         self.assertEqual(self.scores(data)['Sara'], self.scores(before)['Sara'])  # others keep their score
         huda = next(r for r in data['recommended'] if r['first_name'] == 'Huda')
@@ -614,3 +629,82 @@ class SkillsSavedWithTaskTests(APITestCase):
         saved = dict(Task.objects.get(title='Sales report')
                      .skill_records.values_list('skill__name', 'is_required'))
         self.assertEqual(saved, {'SQL': True, 'Excel': False})
+
+
+class ManagerChoiceTests(RecommendTeam, APITestCase):
+    """The ranking is saved with the new task, next to the employee the manager chose."""
+
+    def create(self, assignee, token, **changes):
+        body = {
+            'title': 'API work', 'description': 'Build it', 'assignee': assignee.pk,
+            'start_date': str(START), 'due_date': str(END), 'estimated_hours': 1,
+            'skills': [{'skill': self.python.pk, 'level': 'intermediate', 'required': True}],
+            'choice_token': token,
+        }
+        body.update(changes)
+        return self.client.post(reverse('task-list'), body, format='json')
+
+    def token(self, user=None):
+        return self.ask(user or self.manager1, title='API work', description='Build it').data['choice_token']
+
+    def test_the_ranking_and_the_choice_are_saved_with_the_task(self):
+        token = self.token()
+        self.assertFalse(RecommendationCandidate.objects.exists())  # nothing before the task exists
+        response = self.create(self.sara, token)
+        self.assertEqual(response.status_code, 201, response.data)
+        rows = RecommendationCandidate.objects.order_by('rank')
+        self.assertEqual([(r.employee_id, r.rank, r.is_chosen) for r in rows],
+                         [(self.huda.pk, 1, False), (self.sara.pk, 2, True), (self.noura.pk, 3, False)])
+        self.assertEqual(rows[0].multiplier, 1)
+        self.assertEqual(rows[0].experience, 1)
+
+    def test_a_task_without_a_recommendation_saves_no_ranking(self):
+        self.client.force_authenticate(self.manager1)
+        self.assertEqual(self.create(self.sara, '').status_code, 201)
+        self.assertFalse(RecommendationCandidate.objects.exists())
+
+    def test_a_ranking_of_other_details_is_not_saved_but_the_task_is(self):
+        token = self.token()
+        for changes in ({'title': 'Another task'}, {'estimated_hours': 2}, {'skills': []},
+                        {'choice_token': token + 'x'}):
+            self.assertEqual(self.create(self.sara, token, **changes).status_code, 201)
+        self.assertFalse(RecommendationCandidate.objects.exists())
+
+    def test_a_ranking_of_another_manager_is_not_saved(self):
+        token = self.token(self.manager2)
+        self.client.force_authenticate(self.manager1)
+        self.assertEqual(self.create(self.sara, token).status_code, 201)
+        self.assertFalse(RecommendationCandidate.objects.exists())
+
+    def test_an_old_ranking_is_not_saved(self):
+        token = self.token()
+        with patch.object(choices, 'MAX_AGE', -1):
+            self.assertEqual(self.create(self.sara, token).status_code, 201)
+        self.assertFalse(RecommendationCandidate.objects.exists())
+
+    def test_measures(self):
+        result = evaluation.measures([1, 2, 6, None])
+        self.assertEqual((result['top_1'], result['top_5']), (0.25, 0.5))
+        self.assertAlmostEqual(result['mrr'], (1 + 1 / 2 + 1 / 6) / 4)
+        self.assertIsNone(evaluation.measures([]))
+
+    def test_evaluation_compares_the_choices_with_the_ranking(self):
+        self.create(self.huda, self.token())   # rank 1
+        # Huda now has an hour of work more, but stays first.
+        self.create(self.sara, self.token())   # rank 2
+        self.create(self.maha, self.token())   # not eligible: outside the ranking
+        result = evaluation.evaluate()
+        self.assertEqual(result['tasks'], 3)
+        self.assertAlmostEqual(result['shown']['top_1'], 1 / 3)
+        self.assertAlmostEqual(result['shown']['top_5'], 2 / 3)
+        self.assertAlmostEqual(result['shown']['mrr'], 0.5)
+        self.assertEqual(result['weights']['Equal weights (used)'], result['shown'])
+        self.assertEqual(evaluation.evaluate(org_id=0)['tasks'], 0)
+
+    def test_the_command_prints_totals_only(self):
+        self.create(self.huda, self.token())
+        out = StringIO()
+        call_command('evaluate_recommendations', stdout=out)
+        self.assertIn('Tasks created after a recommendation: 1', out.getvalue())
+        self.assertIn('Correia', out.getvalue())
+        self.assertNotIn('huda', out.getvalue().lower())

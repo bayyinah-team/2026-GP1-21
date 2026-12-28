@@ -586,6 +586,8 @@ export function TaskForm({ task, projects, employees, lockedProjectId, onSubmit,
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [skills, setSkills] = useState([]); // skills chosen in the recommendation panel
+  // Signed copy of the ranking on screen, saved with the task to compare it with the manager's choice.
+  const [choiceToken, setChoiceToken] = useState('');
   // Fields whose warning is showing. A warning appears under its own field after
   // Create/Save (all fields) or Find suitable employees (dates and hours),
   // and goes away as soon as the field is filled in correctly.
@@ -629,7 +631,7 @@ export function TaskForm({ task, projects, employees, lockedProjectId, onSubmit,
         priority: form.priority,
         estimated_hours: Number(form.estimated_hours),
         privacy: form.privacy,
-        ...(task ? {} : { skills }),
+        ...(task ? {} : { skills, choice_token: choiceToken }),
       });
     } catch (failure) {
       setError(failure.message || 'The task could not be saved.');
@@ -692,6 +694,7 @@ export function TaskForm({ task, projects, employees, lockedProjectId, onSubmit,
           form={form}
           onPick={(id) => setField('assignee', id)}
           onSkillsChange={setSkills}
+          onResult={setChoiceToken}
           checkFields={checkFields}
         />
       )}
@@ -1083,7 +1086,7 @@ async function call(path, options) {
   return responseData(await apiRequest(path, options));
 }
 
-export function Recommendation({ form, onPick, onSkillsChange, checkFields }) {
+export function Recommendation({ form, onPick, onSkillsChange, onResult, checkFields }) {
   const [open, setOpen] = useState(false);
   const [allSkills, setAllSkills] = useState([]);
   const [wanted, setWanted] = useState([]); // [{ skill_id, level, required }]
@@ -1110,6 +1113,10 @@ export function Recommendation({ form, onPick, onSkillsChange, checkFields }) {
       onSkillsChange(wanted.map((w) => ({ skill: Number(w.skill_id), level: w.level, required: w.required })));
     }
   }, [wanted, onSkillsChange]);
+
+  useEffect(() => {
+    if (onResult) onResult(result?.choice_token || '');
+  }, [result, onResult]);
 
   // Old results no longer match once the task details change, so hide them.
   useEffect(() => {
@@ -1212,7 +1219,7 @@ export function Recommendation({ form, onPick, onSkillsChange, checkFields }) {
           Close
         </button>
       </div>
-      <p className="ws-hint">Uses the title, description and dates above. You still choose who gets the task.</p>
+      <p className="ws-hint">Uses the title, description and dates above. You still choose who gets the task. Your choice is saved with the list, to check how well the recommendations fit.</p>
 
       <div className="ws-field">
         <span className="ws-label">Skills <span className="ws-optional">(optional)</span></span>

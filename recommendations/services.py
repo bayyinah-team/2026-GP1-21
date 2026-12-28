@@ -246,15 +246,15 @@ def meeting_hours(employee_ids, start, end, days_off=None):
     return hours
 
 
-def high_burnout_date(employee):
-    """The date of the employee's latest well-being survey when its BAT-12 result
+def high_burnout(employee):
+    """(date, score) of the employee's latest well-being survey when its BAT-12 result
     is in the red zone (the cases the Burnout risk page shows as Strong signal or
     Check in), otherwise None. A high model prediction alone is only "Monitor"
     there, so it does not count here either. Reads only."""
     result = burnout_services.assessment(employee, {})['bat']
     if result is None or result['zone'] != bat.RED:
         return None
-    return result['date'] or 'no date'
+    return result['date'] or 'no date', result['score']
 
 
 def recommend(
@@ -282,13 +282,15 @@ def recommend(
     - Relevant completed tasks
     - Workload
     - Semantic similarity, when available
-    - A high burnout level in the latest survey halves the score
+    - A high burnout level in the latest survey lowers the score
 
     Days before today are not free time, so the period starts today at the
     earliest. The hours of a day come from the workday HR set.
 
     Returns:
-        (recommended, excluded)
+        (recommended, excluded, ranking)
+        recommended = the best TOP_N; ranking = every eligible employee with the
+        factor scores, saved with the task to compare it with the manager's choice
     """
 
     current_day = today()
@@ -526,8 +528,11 @@ def recommend(
 
     recommended = []
     free_hours = {}
+    factors = {}
+    multipliers = {}
 
     for emp, person, emp_busy, capacity in eligible:
+        burnout = high_burnout(emp)
         score, reasons = rules.score(
             has.get(emp.pk, {}),
             required,
@@ -538,7 +543,7 @@ def recommend(
             capacity,
             meaning=meaning.get(emp.pk, neutral),
             meaning_known=emp.pk in meaning,
-            high_burnout_on=high_burnout_date(emp),
+            high_burnout=burnout,
         )
         if new_task_hours is not None:
             reasons.append(rules.task_hours_reason(new_task_hours, capacity - emp_busy))
@@ -554,6 +559,11 @@ def recommend(
             'reasons': reasons,
         })
         free_hours[emp.pk] = capacity - emp_busy
+        factors[emp.pk] = rules.factor_scores(
+            has.get(emp.pk, {}), required + optional, past.get(emp.pk, 0), most_past,
+            emp_busy, capacity, meaning.get(emp.pk, neutral),
+        )
+        multipliers[emp.pk] = rules.burnout_multiplier(burnout[1]) if burnout else 1.0
 
     # Equal scores: real past work first, then more free hours, then a fixed order.
     recommended.sort(key=lambda item: (
@@ -563,4 +573,13 @@ def recommend(
         item['employee_id'],
     ))
 
-    return recommended[:TOP_N], excluded
+    ranking = [
+        {
+            'employee_id': item['employee_id'],
+            'score': item['score'],
+            'multiplier': multipliers[item['employee_id']],
+            **factors[item['employee_id']],
+        }
+        for item in recommended
+    ]
+    return recommended[:TOP_N], excluded, ranking

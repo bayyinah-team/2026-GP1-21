@@ -3,6 +3,7 @@ from decimal import Decimal
 from rest_framework import serializers
 
 from accounts.models import Employee, Project, Skill, Task, TaskSkill
+from recommendations import choices
 from recommendations.rules import workday_hours, working_days
 
 from .permissions import PRIVATE, PUBLIC
@@ -86,13 +87,15 @@ class TaskWriteSerializer(serializers.ModelSerializer):
     estimated_hours = task_hours_field()
     # Saved in task_skills, so the task counts as experience once it is completed.
     skills = TaskSkillInputSerializer(many=True, required=False, write_only=True)
+    # The signed ranking the manager saw, when they asked for recommendations.
+    choice_token = serializers.CharField(required=False, allow_blank=True, write_only=True)
 
     class Meta:
         model = Task
         fields = [
             'title', 'description', 'project', 'assignee',
             'start_date', 'due_date', 'priority', 'privacy', 'skills',
-            'estimated_hours',
+            'estimated_hours', 'choice_token',
         ]
 
     def validate_estimated_hours(self, value):
@@ -147,6 +150,7 @@ class TaskWriteSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         validated_data.setdefault('privacy', PRIVATE)
         skills = validated_data.pop('skills', [])
+        choice_token = validated_data.pop('choice_token', '')
         task = super().create(validated_data)
         TaskSkill.objects.bulk_create([
             TaskSkill(
@@ -155,8 +159,10 @@ class TaskWriteSerializer(serializers.ModelSerializer):
             )
             for item in skills
         ])
+        choices.save_choice(self.context['request'].user, choice_token, task)
         return task
 
     def update(self, instance, validated_data):
         validated_data.pop('skills', None)  # skills are only set when the task is created
+        validated_data.pop('choice_token', None)
         return super().update(instance, validated_data)
