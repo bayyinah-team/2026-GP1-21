@@ -13,6 +13,9 @@ from accounts.models import (
     Task,
     TaskSkill,
 )
+from attendance.services import today
+from burnout import bat
+from burnout import services as burnout_services
 
 from . import rules, semantic
 
@@ -93,17 +96,22 @@ def task_hours_in_period(
     estimated_hours,
     start,
     end,
+    current_day,
+    days_off=(),
 ):
     """
     Estimate how many hours of an existing task fall
     within the requested period.
 
     Assumption:
-    Task hours are distributed evenly across working days.
+    Task hours are distributed evenly across the days the employee can work
+    on the task: working days without their approved leave (days_off). The
+    hours of a leave day therefore move to the other days of the task.
 
-    Overdue tasks (due before the period starts and still not finished)
-    count with their full estimated hours: the work is still owed and
-    has to be done in the new period.
+    Overdue tasks (due before today and still not finished) count with their
+    full estimated hours: the work is still owed and has to be done in the new
+    period. A task due between today and the new period is not overdue: it is
+    expected to be finished before the period, so it counts as 0.
 
     A task without estimated hours counts as 0 here; recommend() reports
     it to the manager so the workload is not shown as certain.
@@ -117,18 +125,12 @@ def task_hours_in_period(
     if task_start is None or task_end is None:
         return hours
 
-    # Invalid or non-working task period:
-    # conservatively count the full effort.
+    # Invalid task period: conservatively count the full effort.
     if task_start > task_end:
         return hours
 
     # Overdue and unfinished: all of it is still to do.
-    if task_end < start:
-        return hours
-
-    total_days = rules.working_days(task_start, task_end)
-
-    if total_days == 0:
+    if task_end < current_day:
         return hours
 
     overlap_start = max(task_start, start)
@@ -137,9 +139,16 @@ def task_hours_in_period(
     if overlap_start > overlap_end:
         return 0.0
 
+    total_days = rules.working_days(task_start, task_end, days_off)
+
+    # Only weekends or leave: no day to put the hours on, so count them all.
+    if total_days == 0:
+        return hours
+
     overlap_days = rules.working_days(
         overlap_start,
         overlap_end,
+        days_off,
     )
 
     return hours * overlap_days / total_days
@@ -237,6 +246,17 @@ def meeting_hours(employee_ids, start, end, days_off=None):
     return hours
 
 
+def high_burnout_date(employee):
+    """The date of the employee's latest well-being survey when its BAT-12 result
+    is in the red zone (the cases the Burnout risk page shows as Strong signal or
+    Check in), otherwise None. A high model prediction alone is only "Monitor"
+    there, so it does not count here either. Reads only."""
+    result = burnout_services.assessment(employee, {})['bat']
+    if result is None or result['zone'] != bat.RED:
+        return None
+    return result['date'] or 'no date'
+
+
 def recommend(
     manager_user,
     skills,
@@ -262,10 +282,19 @@ def recommend(
     - Relevant completed tasks
     - Workload
     - Semantic similarity, when available
+    - A high burnout level in the latest survey halves the score
+
+    Days before today are not free time, so the period starts today at the
+    earliest. The hours of a day come from the workday HR set.
 
     Returns:
         (recommended, excluded)
     """
+
+    current_day = today()
+    start = max(start, current_day)
+    org = manager_user.org
+    hours_per_day = rules.workday_hours(org.workday_start, org.workday_end)
 
     team = team_of(manager_user)
     ids = [employee.pk for employee in team]
@@ -296,11 +325,11 @@ def recommend(
     #
     # Count only the estimated portion of each unfinished
     # task that overlaps the requested period. Unfinished tasks
-    # that are already overdue count in full.
+    # that are already overdue today count in full.
     busy = {}
     no_estimate = {}  # unfinished tasks without estimated hours
 
-    existing_tasks = (
+    existing_tasks = list(
         Task.objects.filter(
             employee_id__in=ids,
         )
@@ -312,7 +341,7 @@ def recommend(
                 start,
                 end,
             )
-            | Q(due_date__lt=start)
+            | Q(due_date__lt=current_day)
         )
         .values(
             'employee_id',
@@ -322,6 +351,14 @@ def recommend(
         )
     )
 
+    # Approved leave, also on the days of these tasks outside the period: the
+    # hours of a task are spread over the days the employee is not on leave.
+    away_all = leave_days(
+        ids,
+        min([start, *(t['start_date'] for t in existing_tasks if t['start_date'])]),
+        max([end, *(t['due_date'] for t in existing_tasks if t['due_date'])]),
+    )
+
     for task in existing_tasks:
         task_hours = task_hours_in_period(
             task_start=task['start_date'],
@@ -329,6 +366,8 @@ def recommend(
             estimated_hours=task['estimated_hours'],
             start=start,
             end=end,
+            current_day=current_day,
+            days_off=away_all.get(task['employee_id'], ()),
         )
 
         emp_id = task['employee_id']
@@ -341,8 +380,11 @@ def recommend(
             + task_hours
         )
 
-    # 3. Approved leave
-    away = leave_days(ids, start, end)
+    # 3. Approved leave inside the period
+    away = {
+        emp_id: {day for day in days if start <= day <= end}
+        for emp_id, days in away_all.items()
+    }
 
     # 4. Meetings
     meetings = meeting_hours(
@@ -427,6 +469,7 @@ def recommend(
             start,
             end,
             days_off,
+            hours_per_day,
         )
 
         emp_busy = (
@@ -467,6 +510,11 @@ def recommend(
         ]),
     )
 
+    # No past work means "unknown", not "unrelated". These employees get the
+    # average similarity of the others: leaving the factor out would rank them
+    # above a colleague whose past work is similar to the task.
+    neutral = sum(meaning.values()) / len(meaning) if meaning else None
+
     # 8. Score and rank eligible employees
     most_past = max(
         (
@@ -477,6 +525,7 @@ def recommend(
     )
 
     recommended = []
+    free_hours = {}
 
     for emp, person, emp_busy, capacity in eligible:
         score, reasons = rules.score(
@@ -487,9 +536,9 @@ def recommend(
             most_past,
             emp_busy,
             capacity,
-            # No past work means "unknown", not "unrelated":
-            # the factor is left out for this employee instead of counting as 0.
-            meaning=meaning.get(emp.pk),
+            meaning=meaning.get(emp.pk, neutral),
+            meaning_known=emp.pk in meaning,
+            high_burnout_on=high_burnout_date(emp),
         )
         if new_task_hours is not None:
             reasons.append(rules.task_hours_reason(new_task_hours, capacity - emp_busy))
@@ -504,10 +553,14 @@ def recommend(
             'score': score,
             'reasons': reasons,
         })
+        free_hours[emp.pk] = capacity - emp_busy
 
-    recommended.sort(
-        key=lambda item: item['score'],
-        reverse=True,
-    )
+    # Equal scores: real past work first, then more free hours, then a fixed order.
+    recommended.sort(key=lambda item: (
+        -item['score'],
+        item['employee_id'] not in meaning,
+        -free_hours[item['employee_id']],
+        item['employee_id'],
+    ))
 
     return recommended[:TOP_N], excluded

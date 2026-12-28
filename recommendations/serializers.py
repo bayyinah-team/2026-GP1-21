@@ -45,7 +45,13 @@ class RecommendRequestSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 {'due_date': 'The due date cannot be before the start date.'}
             )
-        problem = hours_for_period_problem(data['estimated_hours'], data['start_date'], data['due_date'])
+        if data['due_date'] < services.today():
+            raise serializers.ValidationError(
+                {'due_date': 'The due date has already passed, so no working time is left.'}
+            )
+        problem = hours_for_period_problem(
+            data['estimated_hours'], data['start_date'], data['due_date'], self.context['manager'].org,
+        )
         if problem:
             raise serializers.ValidationError({'estimated_hours': problem})
         return data

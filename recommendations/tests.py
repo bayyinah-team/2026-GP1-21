@@ -1,4 +1,5 @@
-from datetime import date
+from datetime import date, time
+from decimal import Decimal
 from unittest.mock import patch
 
 from django.test import SimpleTestCase, override_settings
@@ -6,7 +7,7 @@ from django.urls import reverse
 from rest_framework.test import APIClient, APITestCase
 
 from accounts.models import (
-    Employee, EmployeeSkill, LeaveRequest, LeaveType, Manager, MeetingSchedule, Organization,
+    BurnoutPrediction, BurnoutSurvey, Employee, EmployeeSkill, LeaveRequest, LeaveType, Manager, MeetingSchedule, Organization,
     Skill, Task, TaskSkill, User,
 )
 
@@ -15,6 +16,14 @@ from . import rules, semantic
 # A Sunday, so the period Sun -> Tue has 3 working days = 24 hours.
 START = date(2026, 11, 1)
 END = date(2026, 11, 3)
+# The tests run as if today were the Thursday before that Sunday.
+TODAY = date(2026, 10, 29)
+
+
+def set_today(test, day=TODAY):
+    patcher = patch('recommendations.services.today', return_value=day)
+    patcher.start()
+    test.addCleanup(patcher.stop)
 
 
 class RulesTests(SimpleTestCase):
@@ -87,6 +96,14 @@ class RulesTests(SimpleTestCase):
         free, _ = rules.score({1: 3}, required, [], 1, 2, 0, 24)
         busy, _ = rules.score({1: 3}, required, [], 1, 2, 18, 24)
         self.assertGreater(free, busy)
+
+    def test_high_burnout_halves_the_score_and_says_why(self):
+        required = [(1, 'Python', 2)]
+        normal, reasons = rules.score({1: 4}, required, [], 5, 5, 0, 24)
+        lowered, more = rules.score({1: 4}, required, [], 5, 5, 0, 24, high_burnout_on='2026-10-01')
+        self.assertEqual((normal, lowered), (1.0, 0.5))
+        self.assertIn('from 100% to 50%', more[0])  # shown first
+        self.assertEqual(more[1:], reasons)
 
 
 class SemanticTests(SimpleTestCase):
@@ -165,6 +182,9 @@ class RecommendApiTests(APITestCase):
         LeaveRequest.objects.create(employee=cls.sara, leave_type=annual, status='Pending',
                                     start_date=START, end_date=END)  # not approved: ignored
 
+    def setUp(self):
+        set_today(self)
+
     def ask(self, user, **changes):
         self.client.force_authenticate(user)
         body = {
@@ -218,14 +238,31 @@ class RecommendApiTests(APITestCase):
         self.assertLess(after['Huda']['score'], before['Huda'])
         self.assertIn('100% similar', ' | '.join(after['Sara']['reasons']))
 
-    def test_new_employee_without_past_work_is_not_counted_as_unrelated(self):
-        # Cold start: Huda has no past work to compare, so she gets no meaning factor.
-        before = {r['first_name']: r['score'] for r in self.ask(self.manager1).data['recommended']}
-        with patch('recommendations.services.semantic.similarities', return_value={self.sara.pk: 1.0}):
+    def test_new_employee_without_past_work_gets_the_average_similarity(self):
+        # Cold start: Huda has no past work to compare. She is not counted as
+        # unrelated (0) and gains nothing either: she gets the others' average.
+        fake = {self.sara.pk: 0.8, self.noura.pk: 0.4}
+        with patch('recommendations.services.semantic.similarities', return_value=fake):
             data = self.ask(self.manager1, title='Sales dashboard').data
+        with patch('recommendations.services.semantic.similarities', return_value={**fake, self.huda.pk: 0.6}):
+            same = self.ask(self.manager1, title='Sales dashboard').data
         huda = {r['first_name']: r for r in data['recommended']}['Huda']
-        self.assertEqual(huda['score'], before['Huda'])
-        self.assertFalse(any('similar' in reason for reason in huda['reasons']))
+        self.assertEqual(self.scores(data), self.scores(same))
+        self.assertIn('No past work to compare, so the average of the other candidates was used (60%)',
+                      huda['reasons'])
+
+    def test_similar_past_work_never_ranks_below_an_equal_colleague_without_past_work(self):
+        # Two equal employees; only the second one has past work, 60% similar.
+        boss = Manager.objects.get(user=self.manager2)
+        for name in ('newcomer', 'similar'):
+            person = Employee.objects.create(
+                user=make_user(self.maha.user.org, f'{name}@acme.test', 'Employee'),
+                system_role='Employee', hire_date=date(2024, 1, 1), manager=boss)
+            EmployeeSkill.objects.create(employee=person, skill=self.python, skill_level='advanced')
+        with patch('recommendations.services.semantic.similarities', return_value={person.pk: 0.6}):
+            data = self.ask(self.manager2, title='Sales dashboard').data
+        names = [r['first_name'] for r in data['recommended']]
+        self.assertLess(names.index('Similar'), names.index('Newcomer'))
 
     def test_only_people_the_manager_can_assign_are_recommended(self):
         # Maha now reports to manager2, so she leaves the Assignee list
@@ -286,6 +323,57 @@ class RecommendApiTests(APITestCase):
         huda = next(r for r in data['recommended'] if r['first_name'] == 'Huda')
         self.assertTrue(any('4h available' in reason for reason in huda['reasons']))  # 24h - 20h
 
+    def huda_reasons(self, **changes):
+        data = self.ask(self.manager1, **changes).data
+        return ' | '.join(next(r for r in data['recommended'] if r['first_name'] == 'Huda')['reasons'])
+
+    def test_task_due_before_the_period_but_not_yet_due_is_not_overdue(self):
+        # Today is 29 Oct; the task is due today, before the period starts.
+        Task.objects.create(title='soon', employee=self.huda, estimated_hours=24,
+                            status='todo', start_date=date(2026, 10, 27), due_date=TODAY)
+        self.assertIn('Workload 0%, 24h available', self.huda_reasons())
+
+    def test_days_before_today_are_not_free_time(self):
+        # Sun -> Thu, but today is already Wednesday: 2 days are left.
+        set_today(self, date(2026, 11, 4))
+        self.assertIn('16h available', self.huda_reasons(due_date='2026-11-05'))
+        data = self.ask(self.manager1, due_date='2026-11-05', estimated_hours=20).data
+        excluded = {r['first_name']: r['reason'] for r in data['excluded']}
+        self.assertEqual(excluded['Huda'], 'Insufficient available working hours (20h needed, 16h free)')
+
+    def test_a_period_that_has_ended_is_refused(self):
+        set_today(self, date(2026, 11, 4))
+        response = self.ask(self.manager1)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('already passed', str(response.data['due_date']))
+        set_today(self, END)  # the last day still counts
+        self.assertIn('8h available', self.huda_reasons())
+
+    def test_capacity_uses_the_workday_set_by_hr(self):
+        org = self.manager1.org
+        org.workday_start, org.workday_end = time(8), time(14, 30)
+        org.save()
+        self.manager1.refresh_from_db()
+        self.assertIn('19.5h available', self.huda_reasons())  # 3 days x 6.5h
+        too_many = self.ask(self.manager1, estimated_hours=20)
+        self.assertEqual(too_many.status_code, 400)
+        self.assertIn('at most 19.5 hours (3 working day(s) x 6.5)', str(too_many.data['estimated_hours']))
+
+    def test_hours_of_a_leave_day_move_to_the_other_days_of_the_task(self):
+        # 20h from Sunday to Thursday with leave Sunday to Tuesday: all 20h are
+        # left for Wednesday and Thursday (16h), so there is no free time.
+        annual = LeaveType.objects.get(name='Annual')
+        LeaveRequest.objects.create(employee=self.huda, leave_type=annual, status='Approved',
+                                    start_date=START, end_date=END)
+        task = Task.objects.create(title='week', employee=self.huda, estimated_hours=20,
+                                   status='todo', start_date=START, due_date=date(2026, 11, 5))
+        period = {'start_date': '2026-11-04', 'due_date': '2026-11-05'}
+        excluded = {r['first_name']: r['reason'] for r in self.ask(self.manager1, **period).data['excluded']}
+        self.assertEqual(excluded['Huda'], 'No free working hours in the task period')
+        task.estimated_hours = 10
+        task.save()
+        self.assertIn('6h available', self.huda_reasons(**period))
+
     def test_tasks_without_estimated_hours_are_reported(self):
         Task.objects.create(title='no estimate', employee=self.huda, estimated_hours=None,
                             status='todo', start_date=START, due_date=END)
@@ -326,14 +414,12 @@ class RecommendApiTests(APITestCase):
         self.assertIn('12h available', ' | '.join(huda['reasons']))  # 24h - 12h
 
     def test_meetings_count_as_busy_time(self):
-        from datetime import time
         MeetingSchedule.objects.create(employee=self.huda, date=START,
                                        starts_at=time(9, 0), ends_at=time(13, 0))
         huda = self.ask(self.manager1).data['recommended'][0]
         self.assertIn('20h available', ' | '.join(huda['reasons']))
 
     def test_weekend_meetings_are_not_counted(self):
-        from datetime import time
         # Nov 6, 2026 is a Friday: not working time.
         MeetingSchedule.objects.create(employee=self.huda, date=date(2026, 11, 6),
                                        starts_at=time(9, 0), ends_at=time(13, 0))
@@ -342,7 +428,6 @@ class RecommendApiTests(APITestCase):
         self.assertTrue(any('40h available' in reason for reason in huda['reasons']))
 
     def test_overlapping_meetings_are_counted_once(self):
-        from datetime import time
         MeetingSchedule.objects.create(employee=self.huda, date=START,
                                        starts_at=time(9, 0), ends_at=time(11, 0))
         MeetingSchedule.objects.create(employee=self.huda, date=START,
@@ -354,7 +439,6 @@ class RecommendApiTests(APITestCase):
         self.assertTrue(any('20h available' in reason for reason in huda['reasons']))  # 24 - (3 + 1)
 
     def test_meetings_on_leave_days_are_not_counted_twice(self):
-        from datetime import time
         annual = LeaveType.objects.get(name='Annual')
         LeaveRequest.objects.create(employee=self.huda, leave_type=annual, status='approved',
                                     start_date=date(2026, 11, 2), end_date=date(2026, 11, 2))
@@ -387,6 +471,38 @@ class RecommendApiTests(APITestCase):
         self.assertEqual(len(data['recommended']), 5)
         scores = [r['score'] for r in data['recommended']]
         self.assertEqual(scores, sorted(scores, reverse=True))
+
+    def survey(self, person, score, day=date(2026, 10, 1)):
+        return BurnoutSurvey.objects.create(employee=person, submission_date=day, overall_score=Decimal(score))
+
+    def scores(self, data):
+        return {r['first_name']: r['score'] for r in data['recommended']}
+
+    def test_high_burnout_lowers_the_rank_but_does_not_exclude(self):
+        before = self.ask(self.manager1).data
+        self.assertEqual(before['recommended'][0]['first_name'], 'Huda')
+        self.survey(self.huda, '4.20')
+        data = self.ask(self.manager1).data
+        names = [r['first_name'] for r in data['recommended']]
+        self.assertEqual(names, ['Sara', 'Huda', 'Noura'])
+        self.assertLessEqual(self.scores(data)['Huda'], 0.5)
+        self.assertEqual(self.scores(data)['Sara'], self.scores(before)['Sara'])  # others keep their score
+        huda = next(r for r in data['recommended'] if r['first_name'] == 'Huda')
+        self.assertIn('High burnout level in the latest survey (2026-10-01)', huda['reasons'][0])
+
+    def test_only_a_high_survey_result_lowers_the_score(self):
+        before = self.scores(self.ask(self.manager1).data)
+        survey = self.survey(self.huda, '2.95')  # highest value that is still orange
+        # A high model prediction with a lower survey is only "Monitor".
+        BurnoutPrediction.objects.create(employee=self.huda, survey=survey, prediction_date=date(2026, 10, 1),
+                                         risk_score=Decimal('8.00'), risk_level='Severe')
+        self.assertEqual(self.scores(self.ask(self.manager1).data), before)
+
+    def test_only_the_latest_survey_counts(self):
+        before = self.scores(self.ask(self.manager1).data)
+        self.survey(self.huda, '4.20', date(2026, 7, 1))
+        self.survey(self.huda, '1.50', date(2026, 10, 1))  # recovered
+        self.assertEqual(self.scores(self.ask(self.manager1).data), before)
 
     def test_no_eligible_member_means_manual_assignment(self):
         # Nobody has Python at expert level AND React: no one is eligible.
@@ -446,6 +562,9 @@ class RecommendApiTests(APITestCase):
 
 class SkillsSavedWithTaskTests(APITestCase):
     """A task created with skills counts as experience once it is completed."""
+
+    def setUp(self):
+        set_today(self)
 
     def test_completed_task_with_saved_skill_counts_as_experience(self):
         org = Organization.objects.create(name='Acme')

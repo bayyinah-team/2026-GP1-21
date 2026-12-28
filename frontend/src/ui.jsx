@@ -596,7 +596,9 @@ export function TaskForm({ task, projects, employees, lockedProjectId, onSubmit,
   }
 
   // Same rules as the backend, so problems show before anything is sent.
-  const problems = taskFieldProblems(form);
+  // Hours of one workday, as HR set it (it comes with the employee list).
+  const dayHours = employees[0]?.workday_hours || 8;
+  const problems = taskFieldProblems(form, dayHours);
   const fieldProblem = (name) => (checked.includes(name) ? problems[name] : '');
   const invalid = (base, name) => (fieldProblem(name) ? `${base} is-invalid` : base);
   const warning = (name) =>
@@ -680,7 +682,7 @@ export function TaskForm({ task, projects, employees, lockedProjectId, onSubmit,
         </label>
         <label className="ws-field">
           <span className="ws-label">Estimated hours</span>
-          <input className={invalid('ws-input', 'estimated_hours')} type="number" min="1" max={maxTaskHours(form.start_date, form.due_date) || undefined} step="0.5" placeholder={maxTaskHours(form.start_date, form.due_date) ? `1 to ${maxTaskHours(form.start_date, form.due_date)}, e.g. 1.5` : 'e.g. 1.5'} value={form.estimated_hours} onChange={(event) => setField('estimated_hours', event.target.value)} />
+          <input className={invalid('ws-input', 'estimated_hours')} type="number" min="1" max={maxTaskHours(form.start_date, form.due_date, dayHours) || undefined} step="0.5" placeholder={maxTaskHours(form.start_date, form.due_date, dayHours) ? `1 to ${maxTaskHours(form.start_date, form.due_date, dayHours)}, e.g. 1.5` : 'e.g. 1.5'} value={form.estimated_hours} onChange={(event) => setField('estimated_hours', event.target.value)} />
           {warning('estimated_hours')}
         </label>
       </div>
@@ -737,7 +739,7 @@ export function TaskForm({ task, projects, employees, lockedProjectId, onSubmit,
 
 // Problems in the task form's required fields: { field name: message }.
 // Each message is shown under its own field.
-function taskFieldProblems(form) {
+function taskFieldProblems(form, dayHours) {
   const problems = {};
   if (!form.title.trim()) problems.title = 'Task title is required.';
   if (!form.assignee) problems.assignee = 'Choose an employee to assign the task to.';
@@ -746,7 +748,7 @@ function taskFieldProblems(form) {
   else if (form.start_date && form.due_date < form.start_date) {
     problems.due_date = 'The due date cannot be before the start date.';
   }
-  const hours = taskHoursProblem(form.estimated_hours, form.start_date, form.due_date);
+  const hours = taskHoursProblem(form.estimated_hours, form.start_date, form.due_date, dayHours);
   if (hours) problems.estimated_hours = hours;
   return problems;
 }
@@ -766,14 +768,14 @@ function workingDays(start, due) {
   return days;
 }
 
-// Most hours a task can take in its period: working days x 8 (0 = dates not set yet).
-function maxTaskHours(start, due) {
-  return workingDays(start, due) * 8;
+// Most hours a task can take in its period: working days x the workday's hours (0 = dates not set yet).
+function maxTaskHours(start, due, dayHours) {
+  return workingDays(start, due) * dayHours;
 }
 
 // Estimated hours of one task: at least 1, in whole or half hours, and no more
-// than the task's working days x 8 (same rule as the backend).
-function taskHoursProblem(value, start, due) {
+// than the task's working days x the workday's hours (same rule as the backend).
+function taskHoursProblem(value, start, due, dayHours = 8) {
   if (value === '' || value == null) return 'Estimated hours are required.';
   const hours = Number(value);
   if (!Number.isFinite(hours) || hours < 1) return 'Estimated hours must be at least 1.';
@@ -781,7 +783,7 @@ function taskHoursProblem(value, start, due) {
   if (start && due && due >= start) {
     const days = workingDays(start, due);
     if (days === 0) return 'The task period has no working days (Sunday to Thursday).';
-    if (hours > days * 8) return `This period allows at most ${days * 8} hours (${days} working day(s) x 8).`;
+    if (hours > days * dayHours) return `This period allows at most ${days * dayHours} hours (${days} working day(s) x ${dayHours}).`;
   }
   return '';
 }

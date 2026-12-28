@@ -5,12 +5,16 @@ Ranking:   an average score for the employees who passed, with reasons for the m
 """
 from datetime import timedelta
 
-HOURS_PER_DAY = 8
+HOURS_PER_DAY = 8  # the default workday; HR can change it (see workday_hours)
 WEEKEND_DAYS = {4, 5}  # Friday, Saturday (Python counts Monday as 0)
 
 # skill_level text -> number. Must match the values stored in employee_skills.
 SKILL_LEVELS = {'beginner': 1, 'intermediate': 2, 'advanced': 3, 'expert': 4}
 MAX_LEVEL = 4
+
+# The score of an employee with a high burnout level is multiplied by this.
+# At most 1 x 0.5, so they can never show more than a 50% match.
+HIGH_BURNOUT_MULTIPLIER = 0.5
 
 
 def level_value(text):
@@ -29,9 +33,15 @@ def working_days(start, end, days_off=()):
     return days
 
 
-def capacity_hours(start, end, days_off=()):
+def workday_hours(workday_start, workday_end):
+    """Length of the organization's workday in hours: 8:00 to 16:00 -> 8."""
+    minutes = (workday_end.hour * 60 + workday_end.minute) - (workday_start.hour * 60 + workday_start.minute)
+    return minutes / 60
+
+
+def capacity_hours(start, end, days_off=(), hours_per_day=HOURS_PER_DAY):
     """Hours an employee can work in the period. days_off = their approved leave days."""
-    return working_days(start, end, days_off) * HOURS_PER_DAY
+    return working_days(start, end, days_off) * hours_per_day
 
 
 def skill_gaps(has, required):
@@ -61,7 +71,7 @@ def exclusion_reason(on_leave, gaps, capacity, busy_hours=0, task_hours=None):
     if capacity == 0:
         if on_leave:
             return 'On approved leave for the whole task period'
-        return 'No working days in the task period'
+        return 'No working days left in the task period'
     if gaps:
         return 'Skills: ' + ', '.join(gaps)
     free = remaining_hours(capacity, busy_hours)
@@ -72,7 +82,8 @@ def exclusion_reason(on_leave, gaps, capacity, busy_hours=0, task_hours=None):
     return None
 
 
-def score(has, required, optional, past_tasks, most_past_tasks, busy_hours, capacity, meaning=None):
+def score(has, required, optional, past_tasks, most_past_tasks, busy_hours, capacity, meaning=None,
+          high_burnout_on=None, meaning_known=True):
     """Score between 0 and 1 for an eligible employee, with the reasons behind it.
 
     Every factor is a number from 0 to 1, and the score is their average
@@ -86,7 +97,14 @@ def score(has, required, optional, past_tasks, most_past_tasks, busy_hours, capa
       free time  = 1 - (busy hours / their capacity hours), always counted
                    busy = unfinished tasks + meetings, capacity = working days without leave
       meaning    = how similar their past work is to this task (Sentence Transformers),
-                   only when there is text to compare and they have past work
+                   only when there is text to compare. An employee without past
+                   work gets the average of the others (meaning_known=False), so
+                   everyone is compared on the same factors
+
+    high_burnout_on = the date of their latest well-being survey when it shows a
+    high burnout level, otherwise None. It is not a fifth factor: it only lowers
+    the average, so nobody gains points from it, and an employee without a
+    survey is not affected.
     """
     listed = required + optional
     workload = min(busy_hours / capacity, 1.0) if capacity else 1.0
@@ -101,6 +119,13 @@ def score(has, required, optional, past_tasks, most_past_tasks, busy_hours, capa
     total = sum(factors) / len(factors)
 
     reasons = []
+    if high_burnout_on is not None:
+        lowered = total * HIGH_BURNOUT_MULTIPLIER
+        reasons.append(
+            f'High burnout level in the latest survey ({high_burnout_on}): match lowered from '
+            f'{round(total, 2):.0%} to {round(lowered, 2):.0%}. Check in before adding work'
+        )
+        total = lowered
     if required:
         reasons.append('Has all required skills: ' + ', '.join(n for _, n, _ in required))
     if optional:
@@ -109,7 +134,9 @@ def score(has, required, optional, past_tasks, most_past_tasks, busy_hours, capa
     if listed:
         reasons.append(f'{past_tasks} finished task(s) using these skills')
     reasons.append(f'Workload {workload:.0%}, {max(capacity - busy_hours, 0):g}h available')
-    if meaning is not None:
+    if meaning is not None and not meaning_known:
+        reasons.append(f'No past work to compare, so the average of the other candidates was used ({meaning:.0%})')
+    elif meaning is not None:
         reasons.append(f'Past work {meaning:.0%} similar to this task')
     return round(total, 2), reasons
 

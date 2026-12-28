@@ -22,6 +22,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from recommendations.rules import workday_hours
+
 from .models import SENIORITY_LEVELS, Employee, Manager, Organization, User
 from .permissions import IsHRProfessional
 
@@ -963,7 +965,11 @@ class EmployeeListView(APIView):
             'last_name',
             'first_name',
         )
-        return Response([_employee_data(user) for user in users])
+        # The length of the workday HR set: the task form uses it for the most
+        # hours a task can take.
+        org = request.user.org
+        hours = workday_hours(org.workday_start, org.workday_end)
+        return Response([{**_employee_data(user), 'workday_hours': hours} for user in users])
 
 
 class EmployeeDetailView(APIView):

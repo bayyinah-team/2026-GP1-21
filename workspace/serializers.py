@@ -3,7 +3,7 @@ from decimal import Decimal
 from rest_framework import serializers
 
 from accounts.models import Employee, Project, Skill, Task, TaskSkill
-from recommendations.rules import HOURS_PER_DAY, working_days
+from recommendations.rules import workday_hours, working_days
 
 from .permissions import PRIVATE, PUBLIC
 
@@ -35,18 +35,20 @@ def task_hours_field(**kwargs):
     )
 
 
-def hours_for_period_problem(hours, start, due):
-    """The task's hours must fit its dates: at most working days (Sun-Thu) x 8.
+def hours_for_period_problem(hours, start, due, org):
+    """The task's hours must fit its dates: at most working days (Sun-Thu) x the
+    length of the organization's workday (set by HR, 8 hours by default).
     Returns the error message, or None when the hours fit."""
     if hours is None or not start or not due or due < start:
         return None
     days = working_days(start, due)
     if days == 0:
         return 'The task period has no working days (Sunday to Thursday).'
-    most = days * HOURS_PER_DAY
+    day_hours = workday_hours(org.workday_start, org.workday_end)
+    most = days * day_hours
     if hours > most:
-        return (f'This period allows at most {most} hours '
-                f'({days} working day(s) x {HOURS_PER_DAY}).')
+        return (f'This period allows at most {most:g} hours '
+                f'({days} working day(s) x {day_hours:g}).')
     return None
 
 
@@ -137,7 +139,7 @@ class TaskWriteSerializer(serializers.ModelSerializer):
         hours = data.get('estimated_hours')
         if hours is None and self.instance is not None:
             hours = self.instance.estimated_hours
-        problem = hours_for_period_problem(hours, start, due)
+        problem = hours_for_period_problem(hours, start, due, self.context['request'].user.org)
         if problem:
             raise serializers.ValidationError({'estimated_hours': problem})
         return data
