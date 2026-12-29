@@ -104,6 +104,10 @@ class LeaveApiTests(APITestCase):
         self.assertEqual(response.data[0]['limit_days_after_five_years'], 30)
         self.assertEqual(LeaveType.objects.filter(org=self.org, is_annual=True).count(), 1)
 
+    def test_leave_types_need_a_signed_in_user(self, _today):
+        self.assertEqual(self.client.get(reverse('leave-types')).status_code, 401)
+        self.assertEqual(self.client.post(reverse('leave-types'), {}, format='json').status_code, 401)
+
     def test_hr_adds_a_leave_type_with_a_yearly_limit(self, _today):
         self.as_user(self.hr)
         response = self.client.post(reverse('leave-types'), {'name': 'Marriage leave', 'limit_days': 5}, format='json')

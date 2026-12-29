@@ -1,4 +1,5 @@
 from rest_framework import serializers, status
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -31,6 +32,8 @@ class LeaveRequestSerializer(serializers.Serializer):
 class LeaveTypesView(APIView):
     """GET /api/leave/types/  Leave types of the organization (any signed-in user).
     POST /api/leave/types/  {name, limit_days}  (HR only)."""
+
+    permission_classes = [IsAuthenticated]
 
     def get_permissions(self):
         if self.request.method == 'POST':
